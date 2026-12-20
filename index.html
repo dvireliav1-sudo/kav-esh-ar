@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#0d0f12">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>קו אש AR</title>
+<meta name="description" content="משחק יריות AR בין חברים דרך המצלמה של הטלפון">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<video id="vid" playsinline muted autoplay></video>
+<canvas id="cv"></canvas>
+
+<!-- ===== lobby ===== -->
+<section id="lobby" class="screen">
+  <div class="lw">
+    <header class="hero">
+      <h1>קו אש <span>AR</span></h1>
+      <p>מכוונים את הטלפון אל חבר אמיתי. המשחק מזהה אותו במצלמה, מלביש עליו שריון ומציג את החיים שלו מעל הראש. מי שמגיע ראשון ל־<b id="kw">10</b> הריגות מנצח.</p>
+    </header>
+
+    <div class="card" id="cJoin">
+      <label for="nm">הכינוי שלך</label>
+      <input id="nm" maxlength="14" autocomplete="nickname" placeholder="למשל: הצלף">
+      <label>צבע השריון שלך</label>
+      <div class="sw" id="sw"></div>
+      <div class="row">
+        <button class="btn pri" id="bHost">צור משחק</button>
+        <button class="btn" id="bSolo">אימון לבד</button>
+      </div>
+      <div class="row joinrow">
+        <input id="jc" maxlength="6" placeholder="קוד משחק" inputmode="latin" autocapitalize="characters">
+        <button class="btn" id="bJoin">הצטרף</button>
+      </div>
+      <p class="err" id="err"></p>
+    </div>
+
+    <div class="card hide" id="cRoom">
+      <div class="roomhead">
+        <div><small>קוד המשחק</small><b id="rc">----</b></div>
+        <button class="btn" id="bShare">שלח קישור לחברים</button>
+      </div>
+      <p class="note" id="link"></p>
+      <h3>שחקנים</h3>
+      <ul id="pl"></ul>
+      <div class="scan">
+        <div class="swatch" id="sig"></div>
+        <div><b>סריקת חולצה</b><p class="note">המשחק לומד את צבע החולצה שלך, כדי לדעת מי נפגע כשמישהו יורה עליך.</p></div>
+        <button class="btn" id="bScan">סרוק</button>
+      </div>
+      <div class="row" id="hostOpts">
+        <label class="inl">הריגות לניצחון <select id="kills"><option>5</option><option selected>10</option><option>15</option><option>20</option></select></label>
+        <label class="inl">זמן <select id="mins"><option value="3">3 דק׳</option><option value="5" selected>5 דק׳</option><option value="10">10 דק׳</option></select></label>
+      </div>
+      <button class="btn pri big" id="bStart">התחל משחק</button>
+      <p class="note center" id="wait">מחכים שהמארח יתחיל…</p>
+      <button class="btn ghost" id="bLeave">יציאה</button>
+    </div>
+  </div>
+</section>
+
+<!-- ===== shirt scan ===== -->
+<section id="scanS" class="screen hide">
+  <div class="scanbox">
+    <h2>עמוד מול המצלמה הקדמית</h2>
+    <p>שהחולצה תיראה במלואה. זה לוקח שתי שניות.</p>
+    <div class="prog"><i id="scanP"></i></div>
+    <button class="btn ghost" id="bScanX">ביטול</button>
+  </div>
+</section>
+
+<!-- ===== game hud ===== -->
+<section id="hud" class="hide">
+  <div class="top">
+    <div class="hp"><span class="hpn" id="hpv">100</span><div class="bar"><i id="hpb"></i></div></div>
+    <div class="mid"><b id="tm">5:00</b><small id="kv">0 / 10 הריגות</small></div>
+    <div class="tr">
+      <ol id="mini"></ol>
+      <button class="ib" id="bMenu" aria-label="תפריט">☰</button>
+    </div>
+  </div>
+  <div id="feed"></div>
+  <div id="toast"></div>
+  <div id="cross"><i></i><i></i><i></i><i></i><b></b></div>
+  <div id="tgt"></div>
+
+  <div class="ctlL">
+    <button class="fire small" id="fireL" aria-label="אש">אש</button>
+    <div class="col">
+      <button class="rb" id="bRel">טעינה</button>
+      <button class="rb" id="bW">נשק</button>
+    </div>
+  </div>
+  <div class="ctlR">
+    <div class="ammo"><small id="wn">רובה סער</small><div><b id="av">30</b><span id="ar">/ 90</span></div><div class="mag" id="mag"></div></div>
+    <button class="fire" id="fireR" aria-label="אש">אש</button>
+  </div>
+  <div id="relBar" class="hide"><i></i><span>טוען…</span></div>
+
+  <div id="dead" class="ov hide"><div><h2>הודחת</h2><p id="dBy"></p><b id="dT">5</b></div></div>
+  <div id="end" class="ov hide"><div class="card"><h2 id="eT"></h2><table><thead><tr><th>שחקן</th><th>הריגות</th><th>מוות</th><th>ניקוד</th></tr></thead><tbody id="eB"></tbody></table><button class="btn pri big" id="bAgain">חזרה ללובי</button></div></div>
+  <div id="menu" class="ov hide"><div class="card"><h2>לוח ניקוד</h2><table><thead><tr><th>שחקן</th><th>הריגות</th><th>מוות</th><th>ניקוד</th></tr></thead><tbody id="mB"></tbody></table>
+    <div class="row"><button class="btn" id="bSnd">צליל: פועל</button><button class="btn" id="bRescan">סריקת חולצה</button></div>
+    <div class="row"><button class="btn pri" id="bBack">חזרה למשחק</button><button class="btn ghost" id="bQuit">יציאה</button></div></div></div>
+</section>
+
+<div id="boot" class="ov hide"><div><div class="spin"></div><p id="bootT">טוען זיהוי אנשים…</p></div></div>
+
+<script src="vendor/peerjs.min.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>
