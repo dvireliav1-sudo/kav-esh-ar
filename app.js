@@ -68,10 +68,58 @@ function showRoom() {
   show('lobby'); show('cJoin', false); show('cRoom'); show('hud', false);
   $('rc').textContent = code || 'אימון';
   $('link').textContent = mode === 'solo' ? '' : shareUrl();
+  drawQR();
   show('bShare', mode !== 'solo');
   show('hostOpts', mode === 'host'); show('bStart', mode === 'host'); show('wait', mode === 'client');
   renderRoom();
 }
+function drawQR() {
+  const el = $('qr'); const on = mode !== 'solo' && !!code && typeof qrcode !== 'undefined';
+  show('qrbox', on); if (!on) { el.innerHTML = ''; return; }
+  const q = qrcode(0, 'M'); q.addData(shareUrl()); q.make();
+  el.innerHTML = q.createSvgTag({ cellSize: 6, margin: 2, scalable: true });
+}
+
+/* ---- join by scanning the host's QR code ---- */
+let qrOn = false, qrDet = null;
+const qrCv = document.createElement('canvas'), qrCtx = qrCv.getContext('2d', { willReadFrequently: true });
+$('bQR').onclick = async () => {
+  if (!needName()) return; A();
+  show('lobby', false); show('qrS'); $('qrMsg').textContent = 'הקוד מופיע במסך של מי שיצר את המשחק'; qrOn = true;
+  if (!qrDet && 'BarcodeDetector' in window) { try { if ((await BarcodeDetector.getSupportedFormats()).includes('qr_code')) qrDet = new BarcodeDetector({ formats: ['qr_code'] }); } catch {} }
+  if (!(await cam('environment'))) { stopQR(); return; }
+  qrLoop();
+};
+$('bQRX').onclick = () => stopQR();
+async function qrLoop() {
+  while (qrOn) {
+    let txt = null;
+    if (vid.readyState >= 2 && vid.videoWidth) {
+      if (qrDet) { try { const r = await qrDet.detect(vid); if (r[0]) txt = r[0].rawValue; } catch { qrDet = null; } }
+      else if (typeof jsQR !== 'undefined') {
+        // square crop from the middle of the frame (where the viewfinder is), at high resolution
+        const vw = vid.videoWidth, vh = vid.videoHeight, side = Math.min(vw, vh) * .9, n = 720;
+        qrCv.width = qrCv.height = n; qrCtx.drawImage(vid, (vw - side) / 2, (vh - side) / 2, side, side, 0, 0, n, n);
+        const r = jsQR(qrCtx.getImageData(0, 0, n, n).data, n, n, { inversionAttempts: 'dontInvert' }); if (r) txt = r.data;
+      }
+    }
+    if (txt && handleQR(txt)) return;
+    await new Promise(r => setTimeout(r, 120));
+  }
+}
+function handleQR(t) {
+  let c = null;
+  try {
+    const u = new URL(t.trim());
+    c = u.searchParams.get('r');
+    if (c && u.origin === location.origin && u.pathname === location.pathname) { stopQR(); buzz(40); location.href = u.href; return true; }
+  } catch {}
+  if (!c && /^[A-Z0-9]{4,6}$/i.test(t.trim())) c = t.trim();
+  if (!c || !/^[A-Z0-9]{4,6}$/i.test(c)) { $('qrMsg').textContent = 'זה לא קוד של המשחק. סרוק את הקוד שבמסך של המארח.'; return false; }
+  stopQR(); buzz(40); $('jc').value = c.toUpperCase(); $('bJoin').click(); return true;
+}
+function stopQR() { if (!qrOn && $('qrS').classList.contains('hide')) return; qrOn = false; stopCam(); show('qrS', false); if (!mode) show('lobby'); }
+
 function renderRoom() {
   if (!V) return;
   const list = V.players.filter(p => !p.dummy);
@@ -80,6 +128,7 @@ function renderRoom() {
 }
 
 function leave() {
+  qrOn = false; show('qrS', false);
   if (mq) { try { if (mode === 'host') pub('/s', { t: 'closed' }); else if (mode === 'client') pub('/h', { t: 'bye' }); } catch {} setTimeout(((c) => () => { try { c.end(true); } catch {} })(mq), 300); }
   mq = null; clients.clear(); G = V = null; mode = null; code = ''; clearInterval(beatT);
   stopCam(); exitGame();

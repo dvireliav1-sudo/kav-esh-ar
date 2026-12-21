@@ -35,6 +35,7 @@
         <input id="jc" maxlength="6" placeholder="קוד משחק" inputmode="latin" autocapitalize="characters">
         <button class="btn" id="bJoin">הצטרף</button>
       </div>
+      <button class="btn qrbtn" id="bQR">סרוק QR כדי להצטרף</button>
       <p class="err" id="err"></p>
     </div>
 
@@ -43,6 +44,7 @@
         <div><small>קוד המשחק</small><b id="rc">----</b></div>
         <button class="btn" id="bShare">שלח קישור לחברים</button>
       </div>
+      <div class="qrbox" id="qrbox"><div id="qr"></div><p>חברים סורקים את הקוד הזה עם המצלמה ומצטרפים</p></div>
       <p class="note" id="link"></p>
       <h3>שחקנים</h3>
       <ul id="pl"></ul>
@@ -59,6 +61,16 @@
       <p class="note center" id="wait">מחכים שהמארח יתחיל…</p>
       <button class="btn ghost" id="bLeave">יציאה</button>
     </div>
+  </div>
+</section>
+
+<!-- ===== qr scan ===== -->
+<section id="qrS" class="screen hide">
+  <div class="qrframe"></div>
+  <div class="scanbox">
+    <h2>כוון את המצלמה לקוד ה־QR</h2>
+    <p id="qrMsg">הקוד מופיע במסך של מי שיצר את המשחק</p>
+    <button class="btn ghost" id="bQRX">ביטול</button>
   </div>
 </section>
 
@@ -113,6 +125,8 @@
 <div id="boot" class="ov hide"><div><div class="spin"></div><p id="bootT">טוען זיהוי אנשים…</p></div></div>
 
 <script src="vendor/mqtt.min.js"></script>
+<script src="vendor/qrcode.js"></script>
+<script src="vendor/jsQR.js"></script>
 <script type="module" src="app.js"></script>
 </body>
 </html>
