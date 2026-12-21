@@ -291,7 +291,9 @@ async function camOpen(f, quiet) {
   stopCam(); facing = f;
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { if (!quiet) camHelp('NoAPI'); return false; }
   const tries = [
-    { video: { facingMode: { ideal: f }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
+    { video: { facingMode: { ideal: f }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60, min: 50 } }, audio: false },
+    { video: { facingMode: { ideal: f }, width: { ideal: 960 }, height: { ideal: 540 }, frameRate: { ideal: 60, min: 50 } }, audio: false },
+    { video: { facingMode: { ideal: f }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 } }, audio: false },
     { video: { facingMode: f }, audio: false },
     { video: true, audio: false },
   ];
@@ -329,21 +331,54 @@ setInterval(async () => {
   if (camBad >= 2) { camBad = 0; camFixing = true; stopCam(); await cam('environment'); camFixing = false; }
 }, 1500);
 function stopCam() { if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; vid.srcObject = null; vid.classList.remove('on'); }
+// Detection runs in a worker thread when the browser allows it; otherwise on the main thread.
+let worker = null, wReady = false, wBusy = false, wSent = 0;
+function initWorker() {
+  return new Promise(res => {
+    let w;
+    try { w = new Worker('detector.js'); } catch { return res(false); }
+    const to = setTimeout(() => { try { w.terminate(); } catch {} res(false); }, 45000);
+    w.onmessage = e => {
+      const m = e.data;
+      if (m.t === 'ready') { clearTimeout(to); worker = w; wReady = true; w.onmessage = onWorker; res(true); }
+      else if (m.t === 'fail') { clearTimeout(to); try { w.terminate(); } catch {} res(false); }
+    };
+    w.onerror = () => { clearTimeout(to); try { w.terminate(); } catch {} res(false); };
+    w.postMessage({ t: 'init', base: new URL('./', location.href).href });
+  });
+}
+function onWorker(e) {
+  const m = e.data; if (m.t !== 'res') return;
+  wBusy = false; stat.det++;
+  if (!stream) return;
+  onRaw(m.poses.map((P, i) => { const L = P.map(([x, y, v]) => ({ x, y, visibility: v })); return { L, S: L.map(toScreen), lab: m.labs[i] || null }; }));
+}
+function pump() {
+  if (!wReady || wBusy || !stream || vid.readyState < 2 || !vid.videoWidth) return;
+  if (!(screen === 'game' || scanning)) return;
+  wBusy = true; wSent = now();
+  const w = 384, h = Math.round(384 * vid.videoHeight / vid.videoWidth);
+  createImageBitmap(vid, { resizeWidth: w, resizeHeight: h, resizeQuality: 'low' })
+    .then(bmp => worker.postMessage({ t: 'frame', bmp, ts: now() }, [bmp]))
+    .catch(() => { wBusy = false; });
+}
 async function initDetector() {
-  if (landmarker) return landmarker;
+  if (wReady || landmarker) return true;
   if (lmBusy) return lmBusy;
   show('boot');
   lmBusy = (async () => {
+    if (Q.get('det') !== 'main' && await initWorker()) return true;
     const fs = await FilesetResolver.forVisionTasks(new URL('vendor/wasm', location.href).href.replace(/\/$/, ''));
     const opts = d => ({ baseOptions: { modelAssetPath: 'models/pose_landmarker_lite.task', delegate: d }, runningMode: 'VIDEO', numPoses: 4, minPoseDetectionConfidence: .5, minPosePresenceConfidence: .5, minTrackingConfidence: .5 });
     try { landmarker = await PoseLandmarker.createFromOptions(fs, opts('GPU')); }
     catch { landmarker = await PoseLandmarker.createFromOptions(fs, opts('CPU')); }
-    return landmarker;
+    return true;
   })();
   try { await lmBusy; } catch (e) { toast('זיהוי האנשים לא נטען'); }
   show('boot', false);
-  return landmarker;
+  return wReady || !!landmarker;
 }
+function onRaw(r) { if (scanning) scanStep(r); else if (screen === 'game') track(r); }
 
 /* torso colour -> Lab */
 const sc = document.createElement('canvas'), sctx = sc.getContext('2d', { willReadFrequently: true });
@@ -371,7 +406,7 @@ const dE = (a, b) => Math.hypot((a[0] - b[0]) * .5, a[1] - b[1], a[2] - b[2]);
 
 /* detection -> screen-space persons */
 let persons = [], lastDet = 0, W = 0, H = 0;
-function resize() { const d = Math.min(2, devicePixelRatio || 1); W = innerWidth; H = innerHeight; cv.width = W * d; cv.height = H * d; ctx.setTransform(d, 0, 0, d, 0, 0); }
+function resize() { const d = Math.min(1.5, devicePixelRatio || 1); W = innerWidth; H = innerHeight; cv.width = W * d; cv.height = H * d; ctx.setTransform(d, 0, 0, d, 0, 0); }
 addEventListener('resize', resize); resize();
 function toScreen(p) {
   const vw = vid.videoWidth || 1280, vh = vid.videoHeight || 720, s = Math.max(W / vw, H / vh);
@@ -380,7 +415,8 @@ function toScreen(p) {
   return { x, y, v: p.visibility ?? 1 };
 }
 function detect(t) {
-  if (!landmarker || !stream || vid.readyState < 2 || t - lastDet < 45) return null;
+  if (!landmarker || !stream || vid.readyState < 2 || t - lastDet < 33) return null;
+  stat.det++;
   lastDet = t;
   let res; try { res = landmarker.detectForVideo(vid, t); } catch { return null; }
   const poses = res.landmarks || [];
@@ -396,10 +432,19 @@ function track(raw) {
     const c = mid(r.S[11], r.S[12]), unit = Math.max(30, dist(r.S[11], r.S[12]));
     let best = null, bd = unit * 1.2;
     for (const p of persons) { const d = dist(p.c, c); if (d < bd && !out.includes(p)) { bd = d; best = p; } }
-    if (best) { best.S = best.S.map((q, i) => ({ x: q.x + (r.S[i].x - q.x) * .55, y: q.y + (r.S[i].y - q.y) * .55, v: r.S[i].v })); best.c = c; best.unit = unit; if (r.lab) best.lab = best.lab ? best.lab.map((v, i) => v * .8 + r.lab[i] * .2) : r.lab; best.seen = now(); out.push(best); }
-    else out.push({ S: r.S, c, unit, lab: r.lab, seen: now(), flash: 0, id: null });
+    const tn = now();
+    if (best) {
+      const dt = Math.max(16, tn - best.seen);
+      const S = best.S.map((q, i) => ({ x: q.x + (r.S[i].x - q.x) * .8, y: q.y + (r.S[i].y - q.y) * .8, v: r.S[i].v }));
+      // velocity in px/ms, lightly smoothed, used to predict positions between detections
+      best.vel = S.map((q, i) => { const o = best.vel ? best.vel[i] : { x: 0, y: 0 }; return { x: o.x * .4 + (q.x - best.S[i].x) / dt * .6, y: o.y * .4 + (q.y - best.S[i].y) / dt * .6 }; });
+      best.S = S; best.c = c; best.unit = best.unit * .6 + unit * .4;
+      if (r.lab) best.lab = best.lab ? best.lab.map((v, i) => v * .8 + r.lab[i] * .2) : r.lab;
+      best.seen = tn; out.push(best);
+    }
+    else out.push({ S: r.S, c, unit, lab: r.lab, seen: tn, flash: 0, id: null, vel: null });
   }
-  persons = out.concat(persons.filter(p => !out.includes(p) && now() - p.seen < 250));
+  persons = out.concat(persons.filter(p => !out.includes(p) && now() - p.seen < 300));
   identify();
 }
 function identify() {
@@ -418,22 +463,29 @@ const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
 
 /* ================= drawing ================= */
+// Predicted points: last detection moved forward by its velocity, up to 120 ms ahead.
+function predict(p, t) {
+  if (!p.vel) { p.D = p.S; return; }
+  const a = Math.min(120, Math.max(0, t - p.seen));
+  p.D = p.S.map((q, i) => ({ x: q.x + p.vel[i].x * a, y: q.y + p.vel[i].y * a, v: q.v }));
+}
+const PT = p => p.D || p.S;
 const LIMBS = [[11, 13], [13, 15], [12, 14], [14, 16], [23, 25], [25, 27], [24, 26], [26, 28]];
 function head(p) {
-  const S = p.S, e1 = S[7], e2 = S[8], n = S[0];
+  const S = PT(p), e1 = S[7], e2 = S[8], n = S[0];
   const c = (e1.v > .3 && e2.v > .3) ? mid(e1, e2) : n;
   const r = Math.max(p.unit * .36, dist(e1, e2) * .75, 10);
   return { x: c.x, y: c.y - r * .1, r, a: Math.atan2(S[8].y - S[7].y, S[8].x - S[7].x) };
 }
 function bodyBox(p) {
-  const vis = p.S.filter((q, i) => i > 10 && q.v > .35);
+  const vis = PT(p).filter((q, i) => i > 10 && q.v > .35);
   if (!vis.length) return null;
   let x0 = Math.min(...vis.map(q => q.x)), x1 = Math.max(...vis.map(q => q.x)), y0 = Math.min(...vis.map(q => q.y)), y1 = Math.max(...vis.map(q => q.y));
   const pad = p.unit * .25; return { x0: x0 - pad, x1: x1 + pad, y0: y0 - pad, y1: y1 + pad * .5 };
 }
 function drawArmor(p, t) {
   const pl = V && V.players.find(q => q.id === p.id);
-  const col = pl ? okC(pl.c) : '#7c8590', dead = pl && !pl.al, u = p.unit, S = p.S;
+  const col = pl ? okC(pl.c) : '#7c8590', dead = pl && !pl.al, u = p.unit, S = PT(p);
   ctx.save(); ctx.globalAlpha = dead ? .45 : .93; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
   // limbs
   for (const [a, b] of LIMBS) {
@@ -454,10 +506,10 @@ function drawArmor(p, t) {
   // chest chevron + core
   const ch = (k, a, b) => ({ x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k });
   const c1 = ch(.15, A1, B1), c2 = ch(.15, A2, B2), cm = ch(.42, top, bot);
-  ctx.strokeStyle = col; ctx.lineWidth = Math.max(3, u * .07); ctx.shadowColor = col; ctx.shadowBlur = 14;
-  ctx.beginPath(); ctx.moveTo(c1.x, c1.y); ctx.lineTo(cm.x, cm.y); ctx.lineTo(c2.x, c2.y); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(c1.x, c1.y); ctx.lineTo(cm.x, cm.y); ctx.lineTo(c2.x, c2.y);
+  ctx.strokeStyle = col; ctx.globalAlpha = .3; ctx.lineWidth = Math.max(8, u * .2); ctx.stroke();
+  ctx.globalAlpha = dead ? .45 : .93; ctx.lineWidth = Math.max(3, u * .07); ctx.stroke();
   const core = ch(.62, top, bot); ctx.fillStyle = col; ctx.beginPath(); ctx.arc(core.x, core.y, u * .08, 0, 7); ctx.fill();
-  ctx.shadowBlur = 0;
   // belt
   ctx.strokeStyle = '#0b0d10'; ctx.lineWidth = u * .09; ctx.beginPath(); ctx.moveTo(B1.x, B1.y); ctx.lineTo(B2.x, B2.y); ctx.stroke();
   // shoulder pads
@@ -467,7 +519,7 @@ function drawArmor(p, t) {
   ctx.save(); ctx.translate(hd.x, hd.y); ctx.rotate(hd.a > Math.PI / 2 || hd.a < -Math.PI / 2 ? hd.a + Math.PI : hd.a);
   const hg = ctx.createRadialGradient(-hd.r * .3, -hd.r * .4, 2, 0, 0, hd.r * 1.1); hg.addColorStop(0, '#525c68'); hg.addColorStop(1, '#14171b');
   ctx.fillStyle = hg; ctx.strokeStyle = '#0b0d10'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(0, 0, hd.r, 0, 7); ctx.fill(); ctx.stroke();
-  ctx.fillStyle = col; ctx.shadowColor = col; ctx.shadowBlur = 16; rrect(-hd.r * .78, -hd.r * .28, hd.r * 1.56, hd.r * .42, hd.r * .2); ctx.fill(); ctx.shadowBlur = 0;
+  ctx.fillStyle = col; ctx.globalAlpha = .3; rrect(-hd.r * .9, -hd.r * .38, hd.r * 1.8, hd.r * .62, hd.r * .3); ctx.fill(); ctx.globalAlpha = dead ? .45 : .93; rrect(-hd.r * .78, -hd.r * .28, hd.r * 1.56, hd.r * .42, hd.r * .2); ctx.fill();
   ctx.fillStyle = 'rgba(255,255,255,.6)'; rrect(-hd.r * .55, -hd.r * .2, hd.r * .45, hd.r * .1, 3); ctx.fill();
   ctx.fillStyle = '#0b0d10'; ctx.fillRect(-hd.r * .12, hd.r * .3, hd.r * .24, hd.r * .45);
   ctx.restore();
@@ -574,7 +626,7 @@ function hud() {
   const a = ammo[wi], w = WEAP[wi];
   $('wn').textContent = w.n; $('av').textContent = a.m; $('ar').textContent = '/ ' + (a.r === Infinity ? '∞' : a.r);
   $('av').style.color = a.m <= Math.ceil(w.mag * .25) ? '#ff4a1c' : '';
-  $('mag').innerHTML = Array.from({ length: w.mag }, (_, i) => `<i${i >= a.m ? ' class="e"' : ''}></i>`).join('');
+  setOnce('mag', wi + ':' + a.m, () => $('mag').innerHTML = Array.from({ length: w.mag }, (_, i) => `<i${i >= a.m ? ' class="e"' : ''}></i>`).join(''));
   $('kv').textContent = `${m.k} / ${V.kw} הריגות`;
   const left = Math.max(0, leftBase - (now() - leftAt)), s = Math.ceil(left / 1000);
   $('tm').textContent = V.phase === 'play' ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : '0:00';
@@ -589,19 +641,30 @@ function toast(t) { $('toast').textContent = t; clearTimeout(toastT); toastT = s
 function addFeed(a, b, mine, hs) { const d = document.createElement('div'); d.textContent = `${a} ${hs ? '◎' : '✕'} ${b}`; if (mine) d.className = 'me'; $('feed').prepend(d); while ($('feed').children.length > 5) $('feed').lastChild.remove(); setTimeout(() => d.remove(), 5000); }
 
 /* ================= render loop ================= */
+const last = {};
+function setOnce(k, v, fn) { if (last[k] !== v) { last[k] = v; fn(v); } }
+// frame-rate counters: screen draws, camera frames, detections per second
+const stat = { f: 0, det: 0, cam: 0, show: ls('ka_fps') !== '0' };
+if (vid.requestVideoFrameCallback) { const vf = () => { stat.cam++; vid.requestVideoFrameCallback(vf); }; vid.requestVideoFrameCallback(vf); }
+setInterval(() => {
+  const el = $('fps');
+  if (el) { el.classList.toggle('hide', !(stat.show && screen === 'game')); el.textContent = `מסך ${stat.f} · מצלמה ${vid.requestVideoFrameCallback ? stat.cam : '?'} · זיהוי ${stat.det}`; }
+  stat.f = stat.det = stat.cam = 0;
+}, 1000);
 function frame(t) {
   requestAnimationFrame(frame);
-  if (screen === 'game' || scanning) { const r = detect(t); if (r) { if (scanning) scanStep(r); else track(r); } }
+  stat.f++;
+  if (screen === 'game' || scanning) { if (wReady) pump(); else { const r = detect(t); if (r) onRaw(r); } }
   ctx.clearRect(0, 0, W, H);
   if (screen !== 'game') return;
   if (firing && WEAP[wi].auto) shoot();
-  for (const p of persons) drawArmor(p, t);
+  for (const p of persons) { predict(p, t); drawArmor(p, t); }
   aimed = aimTarget(W / 2, H / 2);
-  $('cross').classList.toggle('on', !!aimed);
-  const an = aimed && V.players.find(q => q.id === aimed.p.id);
-  $('tgt').textContent = an ? an.n + (aimed.head ? ' · ראש' : '') : '';
+  const an = aimed && (V.players.find(q => q.id === aimed.p.id) || (V.solo ? { n: 'מטרה ' + (+aimed.p.id.slice(1) + 1) } : null));
+  setOnce('crossOn', !!aimed, v => $('cross').classList.toggle('on', v));
+  setOnce('tgt', an ? an.n + (aimed.head ? ' · ראש' : '') : '', v => $('tgt').textContent = v);
   bloom = Math.max(0, bloom - .03);
-  $('cross').style.setProperty('--g', (10 + bloom * 18) + 'px');
+  setOnce('gap', Math.round(10 + bloom * 18), v => $('cross').style.setProperty('--g', v + 'px'));
   // sparks
   sparks = sparks.filter(s => (s.l -= .06) > 0);
   for (const s of sparks) { s.x += s.vx; s.y += s.vy; s.vy += .5; ctx.fillStyle = `rgba(255,${180 + s.l * 70 | 0},90,${s.l})`; ctx.fillRect(s.x - 2, s.y - 2, 4, 4); }
@@ -621,7 +684,7 @@ requestAnimationFrame(frame);
 let scanning = false, scanSamples = [], scanBack = null;
 async function scanShirt() {
   A(); scanBack = screen === 'game' ? 'game' : null;
-  await initDetector(); if (!landmarker) return;
+  if (!(await initDetector())) return;
   if (!(await cam('user'))) return;
   scanning = true; scanSamples = []; show('scanS'); show('lobby', false); show('hud', false);
 }
@@ -661,6 +724,8 @@ $('bRel').onclick = reload; $('bW').onclick = switchW;
 $('bMenu').onclick = () => { show('menu'); hud(); };
 $('bCam').onclick = () => { A(); cam(scanning ? 'user' : 'environment'); };
 $('bCamQuit').onclick = () => { show('camHelp', false); leave(); };
+$('bFps').onclick = () => { stat.show = !stat.show; ls('ka_fps', stat.show ? '1' : '0'); $('bFps').textContent = 'מונה FPS: ' + (stat.show ? 'מוצג' : 'מוסתר'); };
+$('bFps').textContent = 'מונה FPS: ' + (stat.show ? 'מוצג' : 'מוסתר');
 $('bBack').onclick = () => show('menu', false);
 $('bQuit').onclick = () => { show('menu', false); leave(); };
 $('bRescan').onclick = () => { show('menu', false); scanShirt(); };
