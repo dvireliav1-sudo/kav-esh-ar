@@ -22,8 +22,6 @@ const me = { id: null, name: ls('ka_n') || '', color: ls('ka_c') || COLORS[0], s
 try { const s = JSON.parse(ls('ka_sig') || 'null'); if (Array.isArray(s) && s.length === 3) me.sig = s; } catch {}
 let mode = null;            // 'host' | 'client' | 'solo'
 let code = '';
-let peer = null, hostConn = null;
-const conns = new Map();    // host: peerId -> conn
 let G = null;               // host-authoritative game
 let V = null;               // last state seen (host: built from G)
 let screen = 'lobby';
@@ -40,26 +38,25 @@ drawSig();
 const err = t => { $('err').textContent = t || ''; };
 function needName() { me.name = $('nm').value.trim().slice(0, 14); if (!me.name) { err('צריך לבחור כינוי'); $('nm').focus(); return false; } ls('ka_n', me.name); err(''); return true; }
 
-function peerOpts() {
-  const s = Q.get('srv');
-  if (!s) return { debug: 0 };
-  const [host, port] = s.split(':');
-  return { host, port: +port || 443, path: '/', secure: !/^(localhost|127\.|192\.168\.|10\.)/.test(host), debug: 0 };
-}
+// Relay through a public MQTT broker over secure WebSocket: works between any two networks (no direct phone-to-phone link needed).
+const BROKERS = Q.get('mq') ? [Q.get('mq')] : ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt', 'wss://test.mosquitto.org:8081/mqtt'];
+let bIdx = Math.max(0, Math.min(BROKERS.length - 1, +Q.get('b') || 0));
 const ALPH = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const newCode = () => Array.from({ length: 4 }, () => ALPH[Math.floor(Math.random() * ALPH.length)]).join('');
-const hostPeerId = c => 'kavesh-ar-' + c.toLowerCase();
+const newCode = () => Array.from({ length: 5 }, () => ALPH[Math.floor(Math.random() * ALPH.length)]).join('');
+const topic = c => 'kavesh-ar/v1/' + c.toLowerCase();
+const rid = () => Math.random().toString(36).slice(2, 10);
 
-$('bHost').onclick = () => { if (!needName()) return; A(); startHost(); };
-$('bJoin').onclick = () => { if (!needName()) return; A(); const c = $('jc').value.trim().toUpperCase(); if (!/^[A-Z0-9]{4,6}$/.test(c)) return err('קוד לא תקין'); startClient(c); };
-$('bSolo').onclick = () => { if (!needName()) return; A(); startSolo(); };
+$('bHost').onclick = () => { if (!needName()) return; A(); primeCam(); startHost(); };
+$('bJoin').onclick = () => { if (!needName()) return; A(); const c = $('jc').value.trim().toUpperCase(); if (!/^[A-Z0-9]{4,6}$/.test(c)) return err('קוד לא תקין'); primeCam(); startClient(c); };
+$('bSolo').onclick = () => { if (!needName()) return; A(); primeCam(); startSolo(); };
 $('bLeave').onclick = leave;
 $('bShare').onclick = async () => {
   const url = shareUrl();
   try { if (navigator.share) { await navigator.share({ title: 'קו אש AR', text: `בוא לשחק איתי! קוד: ${code}`, url }); return; } } catch {}
   try { await navigator.clipboard.writeText(url); toast('הקישור הועתק'); } catch { toast('העתק את הקישור שמתחת לקוד'); }
 };
-const shareUrl = () => location.origin + location.pathname + '?r=' + code + (Q.get('srv') ? '&srv=' + Q.get('srv') : '');
+const extra = () => (bIdx ? '&b=' + bIdx : '') + (Q.get('mq') ? '&mq=' + encodeURIComponent(Q.get('mq')) : '');
+const shareUrl = () => location.origin + location.pathname + '?r=' + code + extra();
 $('bStart').onclick = () => { if (mode !== 'host') return; A(); G.kw = +$('kills').value; G.mins = +$('mins').value; startMatch(); };
 $('bScan').onclick = () => scanShirt();
 $('kills').onchange = $('mins').onchange = () => { if (G) { G.kw = +$('kills').value; G.mins = +$('mins').value; pushState(); } };
@@ -83,46 +80,84 @@ function renderRoom() {
 }
 
 function leave() {
-  try { hostConn && hostConn.close(); } catch {}
-  try { peer && peer.destroy(); } catch {}
-  peer = hostConn = null; conns.clear(); G = V = null; mode = null; code = '';
+  if (mq) { try { if (mode === 'host') pub('/s', { t: 'closed' }); else if (mode === 'client') pub('/h', { t: 'bye' }); } catch {} setTimeout(((c) => () => { try { c.end(true); } catch {} })(mq), 300); }
+  mq = null; clients.clear(); G = V = null; mode = null; code = ''; clearInterval(beatT);
   stopCam(); exitGame();
   screen = 'lobby'; show('cRoom', false); show('cJoin'); show('lobby');
-  try { history.replaceState(null, '', location.pathname + (Q.get('srv') ? '?srv=' + Q.get('srv') : '')); } catch {}
+  try { history.replaceState(null, '', location.pathname + (Q.get('mq') ? '?mq=' + encodeURIComponent(Q.get('mq')) : '')); } catch {}
 }
 
-/* ================= networking ================= */
-function startHost(tries = 0) {
-  mode = 'host'; code = newCode(); me.id = 'host';
-  err('יוצר חדר…');
-  peer = new Peer(hostPeerId(code), peerOpts());
-  peer.on('open', () => {
-    err(''); G = newGame(); addPlayer('host', me); pushState(); showRoom();
-    try { history.replaceState(null, '', '?r=' + code + (Q.get('srv') ? '&srv=' + Q.get('srv') : '')); } catch {}
-  });
-  peer.on('connection', c => {
-    c.on('open', () => { conns.set(c.peer, c); });
-    c.on('data', d => onHostMsg(c.peer, d));
-    c.on('close', () => { conns.delete(c.peer); if (G) { delete G.players[c.peer]; pushState(); } });
-  });
-  peer.on('error', e => {
-    if (e.type === 'unavailable-id' && tries < 3) { peer.destroy(); return startHost(tries + 1); }
-    if (!G) { mode = null; err('אין חיבור לשרת המשחק. אפשר לנסות שוב או לשחק "אימון לבד".'); }
+/* ================= networking (MQTT relay) ================= */
+let mq = null, beatT = 0, lastHostMsg = 0;
+const clients = new Map();  // host: clientId -> last seen (ms)
+function connectBroker(i, ms = 7000) {
+  return new Promise((res, rej) => {
+    if (typeof mqtt === 'undefined') return rej(new Error('nolib'));
+    const c = mqtt.connect(BROKERS[i], { clientId: 'ka_' + rid(), clean: true, reconnectPeriod: 2000, connectTimeout: ms, keepalive: 30 });
+    const to = setTimeout(() => { try { c.end(true); } catch {} rej(new Error('timeout')); }, ms);
+    c.once('connect', () => { clearTimeout(to); res(c); });
+    c.once('error', e => { clearTimeout(to); try { c.end(true); } catch {} rej(e); });
   });
 }
-function startClient(c) {
-  mode = 'client'; code = c;
-  err('מתחבר למשחק ' + c + '…');
-  peer = new Peer(peerOpts());
-  const to = setTimeout(() => { if (!V) { err('לא נמצא משחק עם הקוד הזה. בדוק את הקוד או בקש קישור חדש.'); try { peer.destroy(); } catch {} mode = null; } }, 12000);
-  peer.on('open', id => {
-    me.id = id;
-    hostConn = peer.connect(hostPeerId(c), { reliable: true });
-    hostConn.on('open', () => { sendProfile(); });
-    hostConn.on('data', d => { if (!V) { clearTimeout(to); err(''); } onClientMsg(d); });
-    hostConn.on('close', () => { if (mode === 'client') { toast('החיבור למארח נותק'); leave(); err('המארח סגר את המשחק'); } });
+function pub(sub, m) { if (mq && mq.connected) mq.publish(topic(code) + sub, JSON.stringify(m), { qos: 0 }); }
+function parse(buf) { try { const m = JSON.parse(buf.toString()); return m && typeof m === 'object' ? m : null; } catch { return null; } }
+function wireStatus(c) {
+  c.on('offline', () => { if (mode) toast('החיבור נפל, מתחבר מחדש…'); });
+  c.on('reconnect', () => {});
+  c.on('connect', () => { if (mode === 'client') sendProfile(); });
+}
+
+async function startHost() {
+  mode = 'host'; code = newCode(); me.id = 'host';
+  err('יוצר חדר…'); $('bHost').disabled = true;
+  let c = null;
+  for (let i = 0; i < BROKERS.length && !c; i++) { try { c = await connectBroker(i); bIdx = i; } catch {} }
+  $('bHost').disabled = false;
+  if (!c || mode !== 'host') { mode = null; return err('אין חיבור לשרת המשחק. בדוק את האינטרנט ונסה שוב, או שחק "אימון לבד".'); }
+  mq = c; wireStatus(c);
+  c.subscribe(topic(code) + '/h', { qos: 0 });
+  c.on('message', (t, buf) => {
+    const m = parse(buf); if (!m || typeof m.f !== 'string' || m.f.length > 20 || m.f === 'host') return;
+    if (m.t === 'bye') { clients.delete(m.f); if (G) { delete G.players[m.f]; pushState(); } return; }
+    clients.set(m.f, Date.now());
+    if (m.t === 'ping') { if (!G.players[m.f]) pub('/s', { t: 'who', to: m.f }); return; }
+    onHostMsg(m.f, m);
   });
-  peer.on('error', e => { if (!V) { clearTimeout(to); mode = null; err(e.type === 'peer-unavailable' ? 'לא נמצא משחק עם הקוד הזה.' : 'אין חיבור לשרת המשחק. נסה שוב.'); } });
+  err(''); G = newGame(); addPlayer('host', me); pushState(); showRoom();
+  try { history.replaceState(null, '', '?r=' + code + extra()); } catch {}
+}
+async function startClient(c) {
+  mode = 'client'; code = c; me.id = rid(); V = null;
+  err('מתחבר למשחק ' + c + '…'); $('bJoin').disabled = true;
+  const order = Q.get('b') || Q.get('mq') ? [bIdx] : BROKERS.map((_, i) => i);
+  for (const i of order) {
+    if (mode !== 'client') break;
+    let cl; try { cl = await connectBroker(i); } catch { continue; }
+    mq = cl; bIdx = i;
+    cl.subscribe(topic(code) + '/s', { qos: 0 });
+    cl.on('message', (t, buf) => {
+      const m = parse(buf); if (!m) return;
+      lastHostMsg = Date.now();
+      if (m.t === 'closed') { if (mode === 'client') { leave(); err('המארח סגר את המשחק'); } return; }
+      if (m.t === 'who') { if (m.to === me.id) sendProfile(); return; }
+      if (m.t === 'state' || m.t === 'fx') { if (!V && m.t === 'state') err(''); onClientMsg(m); }
+    });
+    sendProfile();
+    const t0 = Date.now();
+    while (!V && Date.now() - t0 < 5000 && mode === 'client') { await new Promise(r => setTimeout(r, 200)); if (!V && (Date.now() - t0) % 1500 < 200) sendProfile(); }
+    if (V) break;
+    try { cl.end(true); } catch {} mq = null;
+  }
+  $('bJoin').disabled = false;
+  if (!V) { if (mode === 'client') { mode = null; err('לא נמצא משחק עם הקוד הזה. ודא שהמארח עדיין בחדר ושהקוד נכון.'); } return; }
+  wireStatus(mq);
+  clearInterval(beatT);
+  beatT = setInterval(() => {
+    if (mode !== 'client') return clearInterval(beatT);
+    pub('/h', { f: me.id, t: 'ping' });
+    if (Date.now() - lastHostMsg > 15000) { toast('אין קשר עם המארח'); }
+    if (Date.now() - lastHostMsg > 40000) { leave(); err('החיבור למארח נותק'); }
+  }, 2000);
 }
 function startSolo() {
   mode = 'solo'; code = ''; me.id = 'host';
@@ -132,11 +167,11 @@ function startSolo() {
 }
 function sendProfile() {
   const prof = { t: 'hello', n: me.name || 'שחקן', c: me.color, sig: me.sig };
-  if (mode === 'client' && hostConn && hostConn.open) hostConn.send(prof);
+  if (mode === 'client') pub('/h', { f: me.id, ...prof });
   else if ((mode === 'host' || mode === 'solo') && G) { addPlayer('host', me); pushState(); }
 }
 function send(msg) {
-  if (mode === 'client') { if (hostConn && hostConn.open) hostConn.send(msg); }
+  if (mode === 'client') pub('/h', { f: me.id, ...msg });
   else if (G) onHostMsg('host', msg);
 }
 
@@ -152,7 +187,7 @@ function onHostMsg(from, m) {
   if (!G || !m || typeof m !== 'object') return;
   if (m.t === 'hello') { addPlayer(from, m); pushState(); return; }
   const P = G.players[from]; if (!P) return;
-  if (m.t === 'shot') { bcast({ t: 'fx', k: 'shot', by: from }, from); return; }
+  if (m.t === 'shot') { bcast({ t: 'fx', k: 'shot', by: from }); return; }
   if (m.t === 'hit') {
     if (G.phase !== 'play' || !P.al) return;
     const tN = now(); P.hits = P.hits.filter(t => tN - t < 1000); if (P.hits.length > 20) return; P.hits.push(tN);
@@ -186,15 +221,17 @@ function hostTick() {
     for (const p of Object.values(G.players)) if (!p.al && t > p.respawnAt) { p.al = true; p.hp = 100; ch = true; }
     if (t > G.endsAt) endMatch();
   }
-  if (ch) pushState(); else if (conns.size) pushState(true);
+  for (const [id, seen] of clients) if (t - seen > 12000) { clients.delete(id); if (G.players[id]) { delete G.players[id]; ch = true; } }
+  if (ch) pushState(); else if (mode === 'host') pushState(true);
 }
 setInterval(hostTick, 250);
 function snapshot() {
   return { t: 'state', phase: G.phase, kw: G.kw, mins: G.mins, left: Math.max(0, G.endsAt - Date.now()), winner: G.winner, solo: G.solo,
     players: Object.values(G.players).map(p => ({ id: p.id, n: p.n, c: p.c, sig: p.sig, hp: p.hp, al: p.al, k: p.k, d: p.d, dmg: p.dmg, dummy: !!p.dummy, rs: p.al ? 0 : Math.max(0, p.respawnAt - Date.now()) })) };
 }
-function pushState(quiet) { if (!G) return; const s = snapshot(); if (!quiet || conns.size) for (const c of conns.values()) if (c.open) c.send(s); onClientMsg(s); }
-function bcast(m, except) { for (const [id, c] of conns) if (id !== except && c.open) c.send(m); onClientMsg(m); }
+let lastPush = 0;
+function pushState(quiet) { if (!G) return; const s = snapshot(); if (mode === 'host' && (!quiet || Date.now() - lastPush > 900)) { pub('/s', s); lastPush = Date.now(); } onClientMsg(s); }
+function bcast(m) { if (mode === 'host') pub('/s', m); onClientMsg(m); }
 
 /* ---- every client (host included) ---- */
 let leftBase = 0, leftAt = 0;
@@ -231,15 +268,42 @@ function board(list) { return list.map(p => ({ ...p, s: p.k * 100 + Math.round(p
 
 /* ================= camera + detection ================= */
 let stream = null, facing = 'environment', landmarker = null, lmBusy = null;
-async function cam(f) {
-  stopCam(); facing = f;
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: f }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
-  } catch (e) { toast('צריך לאשר גישה למצלמה'); return false; }
-  vid.srcObject = stream; vid.classList.toggle('mir', f === 'user'); vid.classList.add('on');
-  try { await vid.play(); } catch {}
-  return true;
+const CAM_HELP = {
+  NotAllowedError: ['הגישה למצלמה חסומה לאתר הזה.', ['לוחצים על הסמל שמשמאל לכתובת האתר (מנעול או הגדרות).', 'בוחרים "הרשאות" ואז "מצלמה", ומסמנים "אישור".', 'חוזרים לכאן ולוחצים "הפעל מצלמה".', 'אם אין שם הרשאות: הגדרות Chrome ← הגדרות אתרים ← מצלמה, ומאשרים את האתר. בהגדרות הטלפון בודקים שגם ל־Chrome יש הרשאת מצלמה.']],
+  NotReadableError: ['המצלמה תפוסה על ידי אפליקציה אחרת.', ['סוגרים אפליקציות שמשתמשות במצלמה (מצלמה, וואטסאפ, אינסטגרם).', 'לוחצים "הפעל מצלמה".']],
+  NotFoundError: ['לא נמצאה מצלמה במכשיר.', ['בודקים שהמכשיר עם מצלמה ושאף אפליקציה לא חוסמת אותה.']],
+  NoAPI: ['הדפדפן הזה לא מאפשר גישה למצלמה.', ['אם הקישור נפתח מתוך וואטסאפ או אינסטגרם: לוחצים על שלוש הנקודות ובוחרים "פתח ב־Chrome".', 'הכתובת חייבת להתחיל ב־https.']],
+  Other: ['לא הצלחנו לפתוח את המצלמה.', ['לוחצים "הפעל מצלמה" כדי לנסות שוב.', 'אם זה לא עוזר: סוגרים את הלשונית ופותחים את הקישור מחדש ב־Chrome.']],
+};
+function camHelp(name) {
+  const [msg, steps] = CAM_HELP[name] || CAM_HELP.Other;
+  $('camMsg').textContent = msg; $('camSteps').innerHTML = steps.map(t => `<li>${esc(t)}</li>`).join('');
+  $('camCode').textContent = 'קוד שגיאה: ' + (name || 'unknown'); show('camHelp');
 }
+async function cam(f, quiet) {
+  if (stream && facing === f && stream.getVideoTracks().some(t => t.readyState === 'live')) { attach(); return true; }
+  stopCam(); facing = f;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { if (!quiet) camHelp('NoAPI'); return false; }
+  const tries = [
+    { video: { facingMode: { ideal: f }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
+    { video: { facingMode: f }, audio: false },
+    { video: true, audio: false },
+  ];
+  let lastE = null;
+  for (const c of tries) {
+    try { stream = await navigator.mediaDevices.getUserMedia(c); break; }
+    catch (e) { lastE = e; if (e && (e.name === 'NotAllowedError' || e.name === 'SecurityError')) break; }
+  }
+  if (!stream) { if (quiet) return false; camHelp(lastE && lastE.name === 'SecurityError' ? 'NotAllowedError' : lastE && lastE.name); return false; }
+  show('camHelp', false); attach(); return true;
+}
+function attach() {
+  if (vid.srcObject !== stream) vid.srcObject = stream;
+  vid.classList.toggle('mir', facing === 'user'); vid.classList.add('on');
+  const p = vid.play(); if (p && p.catch) p.catch(() => {});
+}
+// ask for the camera while the tap is still fresh, so Chrome shows its permission prompt right away
+function primeCam() { if (!stream && navigator.mediaDevices?.getUserMedia) cam('environment', true).then(ok => { if (ok && screen !== 'game') vid.classList.remove('on'); }); }
 function stopCam() { if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; vid.srcObject = null; vid.classList.remove('on'); }
 async function initDetector() {
   if (landmarker) return landmarker;
@@ -456,8 +520,9 @@ async function enterGame() {
   try { await document.documentElement.requestFullscreen?.(); } catch {}
   try { await screen_orientation_lock(); } catch {}
   try { wake = await navigator.wakeLock?.request('screen'); } catch {}
-  await initDetector();
   if (screen === 'game') await cam('environment');
+  hud();
+  await initDetector();
   hud();
 }
 async function screen_orientation_lock() { if (screen && window.screen.orientation?.lock) await window.screen.orientation.lock('landscape'); }
@@ -570,6 +635,8 @@ for (const id of ['fireR', 'fireL']) {
 }
 $('bRel').onclick = reload; $('bW').onclick = switchW;
 $('bMenu').onclick = () => { show('menu'); hud(); };
+$('bCam').onclick = () => { A(); cam(scanning ? 'user' : 'environment'); };
+$('bCamQuit').onclick = () => { show('camHelp', false); leave(); };
 $('bBack').onclick = () => show('menu', false);
 $('bQuit').onclick = () => { show('menu', false); leave(); };
 $('bRescan').onclick = () => { show('menu', false); scanShirt(); };
@@ -606,4 +673,4 @@ function snd(type) {
 const buzz = p => { try { navigator.vibrate?.(p); } catch {} };
 
 if (!window.isSecureContext) err('המשחק צריך כתובת https כדי לפתוח את המצלמה.');
-if (typeof Peer === 'undefined') err('ספריית החיבור לא נטענה.');
+if (typeof mqtt === 'undefined') err('ספריית החיבור לא נטענה. רענן את הדף.');
