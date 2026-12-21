@@ -280,8 +280,14 @@ function camHelp(name) {
   $('camMsg').textContent = msg; $('camSteps').innerHTML = steps.map(t => `<li>${esc(t)}</li>`).join('');
   $('camCode').textContent = 'קוד שגיאה: ' + (name || 'unknown'); show('camHelp');
 }
+let camPending = false;
 async function cam(f, quiet) {
-  if (stream && facing === f && stream.getVideoTracks().some(t => t.readyState === 'live')) { attach(); return true; }
+  if (camPending) return false;
+  camPending = true;
+  try { return await camOpen(f, quiet); } finally { camPending = false; }
+}
+async function camOpen(f, quiet) {
+  if (stream && facing === f && camHealthy()) { attach(); return true; }
   stopCam(); facing = f;
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { if (!quiet) camHelp('NoAPI'); return false; }
   const tries = [
@@ -302,8 +308,26 @@ function attach() {
   vid.classList.toggle('mir', facing === 'user'); vid.classList.add('on');
   const p = vid.play(); if (p && p.catch) p.catch(() => {});
 }
-// ask for the camera while the tap is still fresh, so Chrome shows its permission prompt right away
-function primeCam() { if (!stream && navigator.mediaDevices?.getUserMedia) cam('environment', true).then(ok => { if (ok && screen !== 'game') vid.classList.remove('on'); }); }
+// Ask for camera permission while the tap is still fresh, then release the camera right away.
+// Chrome remembers the permission; the game opens a fresh camera when it starts. Keeping the camera
+// open in the lobby broke it: opening the share sheet sends the page to the background and Chrome mutes the camera.
+function primeCam() {
+  if (stream || !navigator.mediaDevices?.getUserMedia) return;
+  navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false })
+    .then(s => s.getTracks().forEach(t => t.stop())).catch(() => {});
+}
+function camHealthy() {
+  const t = stream && stream.getVideoTracks()[0];
+  return !!t && t.readyState === 'live' && !t.muted && t.enabled;
+}
+// Watchdog: if the camera stops delivering frames during the game, open it again.
+let camBad = 0, camFixing = false;
+setInterval(async () => {
+  if (screen !== 'game' || scanning || document.hidden || camFixing || camPending || !$('camHelp').classList.contains('hide')) { camBad = 0; return; }
+  const ok = camHealthy() && vid.readyState >= 2 && vid.videoWidth > 0 && !vid.paused;
+  camBad = ok ? 0 : camBad + 1;
+  if (camBad >= 2) { camBad = 0; camFixing = true; stopCam(); await cam('environment'); camFixing = false; }
+}, 1500);
 function stopCam() { if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; vid.srcObject = null; vid.classList.remove('on'); }
 async function initDetector() {
   if (landmarker) return landmarker;
@@ -648,7 +672,7 @@ addEventListener('keydown', e => {
   if (e.code === 'KeyR') reload(); if (e.code === 'KeyQ') switchW();
 });
 addEventListener('keyup', e => { if (e.code === 'Space') firing = false; });
-document.addEventListener('visibilitychange', async () => { if (!document.hidden && screen === 'game' && !stream) await cam('environment'); if (!document.hidden && screen === 'game') { try { wake = await navigator.wakeLock?.request('screen'); } catch {} } });
+document.addEventListener('visibilitychange', async () => { if (!document.hidden && screen === 'game' && !scanning && !camHealthy()) { stopCam(); await cam('environment'); } if (!document.hidden && screen === 'game') { try { wake = await navigator.wakeLock?.request('screen'); } catch {} } });
 
 /* ================= audio ================= */
 let ac = null, nb = null;
