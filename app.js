@@ -340,7 +340,7 @@ function initWorker() {
     const to = setTimeout(() => { try { w.terminate(); } catch {} res(false); }, 45000);
     w.onmessage = e => {
       const m = e.data;
-      if (m.t === 'ready') { clearTimeout(to); worker = w; wReady = true; w.onmessage = onWorker; res(true); }
+      if (m.t === 'ready') { clearTimeout(to); worker = w; wReady = true; stat.mode = m.gpu ? 'GPU' : 'CPU'; w.onmessage = onWorker; res(true); }
       else if (m.t === 'fail') { clearTimeout(to); try { w.terminate(); } catch {} res(false); }
     };
     w.onerror = () => { clearTimeout(to); try { w.terminate(); } catch {} res(false); };
@@ -357,7 +357,7 @@ function pump() {
   if (!wReady || wBusy || !stream || vid.readyState < 2 || !vid.videoWidth) return;
   if (!(screen === 'game' || scanning)) return;
   wBusy = true; wSent = now();
-  const w = 384, h = Math.round(384 * vid.videoHeight / vid.videoWidth);
+  const w = 256, h = Math.round(256 * vid.videoHeight / vid.videoWidth);
   createImageBitmap(vid, { resizeWidth: w, resizeHeight: h, resizeQuality: 'low' })
     .then(bmp => worker.postMessage({ t: 'frame', bmp, ts: now() }, [bmp]))
     .catch(() => { wBusy = false; });
@@ -369,7 +369,7 @@ async function initDetector() {
   lmBusy = (async () => {
     if (Q.get('det') !== 'main' && await initWorker()) return true;
     const fs = await FilesetResolver.forVisionTasks(new URL('vendor/wasm', location.href).href.replace(/\/$/, ''));
-    const opts = d => ({ baseOptions: { modelAssetPath: 'models/pose_landmarker_lite.task', delegate: d }, runningMode: 'VIDEO', numPoses: 4, minPoseDetectionConfidence: .5, minPosePresenceConfidence: .5, minTrackingConfidence: .5 });
+    const opts = d => ({ baseOptions: { modelAssetPath: 'models/pose_landmarker_lite.task', delegate: d }, runningMode: 'VIDEO', numPoses: 3, minPoseDetectionConfidence: .6, minPosePresenceConfidence: .6, minTrackingConfidence: .5 });
     try { landmarker = await PoseLandmarker.createFromOptions(fs, opts('GPU')); }
     catch { landmarker = await PoseLandmarker.createFromOptions(fs, opts('CPU')); }
     return true;
@@ -426,7 +426,24 @@ function detect(t) {
   if (poses.length) { sctx.drawImage(vid, 0, 0, sc.width, sc.height); img = sctx.getImageData(0, 0, sc.width, sc.height).data; }
   return poses.map(L => ({ L, S: L.map(toScreen), lab: img ? torsoLab(L, img, sc.width, sc.height) : null }));
 }
+// Reject things that are not a real person (bags, chairs, shadows): the head, both shoulders and
+// at least one hip must be clearly visible, with human proportions.
+function validPose(L) {
+  const v = i => (L[i] && (L[i].visibility ?? 1)) || 0;
+  if (v(0) < .6 || v(11) < .6 || v(12) < .6 || Math.max(v(23), v(24)) < .5) return false;
+  const sw = Math.hypot(L[11].x - L[12].x, L[11].y - L[12].y);
+  if (sw < .03) return false;
+  const sm = { x: (L[11].x + L[12].x) / 2, y: (L[11].y + L[12].y) / 2 };
+  const hp = v(23) >= v(24) ? L[23] : L[24];
+  const torso = Math.hypot(hp.x - sm.x, hp.y - sm.y), neck = Math.hypot(L[0].x - sm.x, L[0].y - sm.y);
+  if (L[0].y > sm.y) return false;                     // head must be above the shoulders
+  if (torso < sw * .6 || torso > sw * 4) return false; // torso length vs shoulder width
+  if (neck < sw * .2 || neck > sw * 2.2) return false; // head distance vs shoulder width
+  return true;
+}
+const CONFIRM = 3; // detections in a row before armor is drawn
 function track(raw) {
+  raw = raw.filter(r => validPose(r.L));
   const out = [];
   for (const r of raw) {
     const c = mid(r.S[11], r.S[12]), unit = Math.max(30, dist(r.S[11], r.S[12]));
@@ -440,9 +457,9 @@ function track(raw) {
       best.vel = S.map((q, i) => { const o = best.vel ? best.vel[i] : { x: 0, y: 0 }; return { x: o.x * .4 + (q.x - best.S[i].x) / dt * .6, y: o.y * .4 + (q.y - best.S[i].y) / dt * .6 }; });
       best.S = S; best.c = c; best.unit = best.unit * .6 + unit * .4;
       if (r.lab) best.lab = best.lab ? best.lab.map((v, i) => v * .8 + r.lab[i] * .2) : r.lab;
-      best.seen = tn; out.push(best);
+      best.seen = tn; best.hits = (best.hits || 1) + 1; out.push(best);
     }
-    else out.push({ S: r.S, c, unit, lab: r.lab, seen: tn, flash: 0, id: null, vel: null });
+    else out.push({ S: r.S, c, unit, lab: r.lab, seen: tn, flash: 0, id: null, vel: null, hits: 1 });
   }
   persons = out.concat(persons.filter(p => !out.includes(p) && now() - p.seen < 300));
   identify();
@@ -548,7 +565,7 @@ let wi = 0, lastShot = 0, firing = false, reloadUntil = 0, bloom = 0, sparks = [
 function aimTarget(px, py) {
   let best = null;
   for (const p of persons) {
-    if (!p.id) continue;
+    if (!p.id || (p.hits || 0) < CONFIRM || !p.D) continue;
     const hd = head(p), bb = bodyBox(p);
     let hitHead = Math.hypot(px - hd.x, py - hd.y) < hd.r * 1.05, hitBody = bb && px > bb.x0 && px < bb.x1 && py > bb.y0 && py < bb.y1;
     if ((hitHead || hitBody) && (!best || p.unit > best.p.unit)) best = { p, head: hitHead };
@@ -648,7 +665,7 @@ const stat = { f: 0, det: 0, cam: 0, show: ls('ka_fps') !== '0' };
 if (vid.requestVideoFrameCallback) { const vf = () => { stat.cam++; vid.requestVideoFrameCallback(vf); }; vid.requestVideoFrameCallback(vf); }
 setInterval(() => {
   const el = $('fps');
-  if (el) { el.classList.toggle('hide', !(stat.show && screen === 'game')); el.textContent = `מסך ${stat.f} · מצלמה ${vid.requestVideoFrameCallback ? stat.cam : '?'} · זיהוי ${stat.det}`; }
+  if (el) { el.classList.toggle('hide', !(stat.show && screen === 'game')); el.textContent = `מסך ${stat.f} · מצלמה ${vid.requestVideoFrameCallback ? stat.cam : '?'} · זיהוי ${stat.det} ${stat.mode || ''}`; }
   stat.f = stat.det = stat.cam = 0;
 }, 1000);
 function frame(t) {
@@ -658,7 +675,7 @@ function frame(t) {
   ctx.clearRect(0, 0, W, H);
   if (screen !== 'game') return;
   if (firing && WEAP[wi].auto) shoot();
-  for (const p of persons) { predict(p, t); drawArmor(p, t); }
+  for (const p of persons) { if ((p.hits || 0) < CONFIRM) continue; predict(p, t); drawArmor(p, t); }
   aimed = aimTarget(W / 2, H / 2);
   const an = aimed && (V.players.find(q => q.id === aimed.p.id) || (V.solo ? { n: 'מטרה ' + (+aimed.p.id.slice(1) + 1) } : null));
   setOnce('crossOn', !!aimed, v => $('cross').classList.toggle('on', v));
@@ -689,7 +706,7 @@ async function scanShirt() {
   scanning = true; scanSamples = []; show('scanS'); show('lobby', false); show('hud', false);
 }
 function scanStep(raw) {
-  const big = raw.filter(r => r.lab).sort((a, b) => dist(b.S[11], b.S[12]) - dist(a.S[11], a.S[12]))[0];
+  const big = raw.filter(r => r.lab && validPose(r.L)).sort((a, b) => dist(b.S[11], b.S[12]) - dist(a.S[11], a.S[12]))[0];
   if (big) scanSamples.push(big.lab);
   $('scanP').style.width = Math.min(100, scanSamples.length / 25 * 100) + '%';
   if (scanSamples.length >= 25) {

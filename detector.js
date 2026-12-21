@@ -29,7 +29,7 @@ self.onmessage = async e => {
     try {
       const { FilesetResolver, PoseLandmarker } = await import(m.base + 'vendor/vision_bundle.mjs');
       const fs = await FilesetResolver.forVisionTasks(m.base + 'vendor/wasm');
-      const opts = d => ({ baseOptions: { modelAssetPath: m.base + 'models/pose_landmarker_lite.task', delegate: d }, runningMode: 'VIDEO', numPoses: 4, minPoseDetectionConfidence: .5, minPosePresenceConfidence: .5, minTrackingConfidence: .5 });
+      const opts = d => ({ baseOptions: { modelAssetPath: m.base + 'models/pose_landmarker_lite.task', delegate: d }, runningMode: 'VIDEO', numPoses: 3, minPoseDetectionConfidence: .6, minPosePresenceConfidence: .6, minTrackingConfidence: .5 });
       let gpu = true;
       try { lm = await PoseLandmarker.createFromOptions(fs, opts('GPU')); }
       catch { gpu = false; lm = await PoseLandmarker.createFromOptions(fs, opts('CPU')); }
