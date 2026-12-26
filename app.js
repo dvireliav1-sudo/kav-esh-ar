@@ -430,7 +430,7 @@ function initWorker() {
     const to = setTimeout(() => { try { w.terminate(); } catch {} res(false); }, 45000);
     w.onmessage = e => {
       const m = e.data;
-      if (m.t === 'ready') { clearTimeout(to); worker = w; wReady = true; stat.mode = m.gpu ? 'GPU' : 'CPU'; w.onmessage = onWorker; res(true); }
+      if (m.t === 'ready') { clearTimeout(to); worker = w; wReady = true; wFar = !!m.far; stat.mode = m.gpu ? 'GPU' : 'CPU'; w.onmessage = onWorker; res(true); }
       else if (m.t === 'fail') { clearTimeout(to); try { w.terminate(); } catch {} res(false); }
     };
     w.onerror = () => { clearTimeout(to); try { w.terminate(); } catch {} res(false); };
@@ -441,15 +441,34 @@ function onWorker(e) {
   const m = e.data; if (m.t !== 'res') return;
   wBusy = false; stat.det++;
   if (!stream) return;
-  onRaw(m.poses.map((P, i) => { const L = P.map(([x, y, v]) => ({ x, y, visibility: v })); return { L, S: L.map(toScreen), lab: m.labs[i] || null }; }));
+  // points come back relative to the cut-out; put them back in whole-picture coordinates
+  const c = m.crop || { x: 0, y: 0, w: 1, h: 1 };
+  onRaw(m.poses.map((P, i) => { const L = P.map(([x, y, v]) => ({ x: c.x + x * c.w, y: c.y + y * c.h, visibility: v })); return { L, S: L.map(toScreen), lab: m.labs[i] || null, k: c.w }; }), !!m.crop);
+}
+// Which part of the camera picture to search next. null = all of it.
+// A person 10 m away is only ~175 px tall in a 720p picture, so shrinking the whole picture loses them.
+let wFar = false, turn = 0;
+function nextCrop(vw, vh) {
+  turn++;
+  const base = Math.min(vw, vh), sq = (cx, cy, side) => { side = Math.min(base, side); const w = side / vw, h = side / vh, cl = (v, s) => Math.max(0, Math.min(1 - s, v - s / 2)); return { x: cl(cx, w), y: cl(cy, h), w, h }; };
+  const known = persons.filter(p => p.n), away = known.filter(p => p.n.sh < base * .11);
+  if (away.length) { // follow the distant people, and look at the rest of the picture now and then
+    if (turn % 8 === 0) return null;
+    if (turn % 8 === 4) return sq(.5, .5, base * .5);
+    const p = away[turn % away.length]; return sq(p.n.x, p.n.y, Math.max(base * .3, p.n.sh * 11) * (1 + (p.miss || 0) * .8));
+  }
+  if (known.length) return turn % 5 === 0 ? sq(.5, .5, base * .5) : null;
+  return [null, sq(.5, .5, base * .5), sq(.5, .5, base)][turn % 3];
 }
 function pump() {
   if (!wReady || wBusy || !stream || vid.readyState < 2 || !vid.videoWidth) return;
   if (!(screen === 'game' || scanning)) return;
   wBusy = true; wSent = now();
-  const w = 256, h = Math.round(256 * vid.videoHeight / vid.videoWidth);
-  createImageBitmap(vid, { resizeWidth: w, resizeHeight: h, resizeQuality: 'low' })
-    .then(bmp => worker.postMessage({ t: 'frame', bmp, ts: now() }, [bmp]))
+  const vw = vid.videoWidth, vh = vid.videoHeight, crop = wFar && !scanning ? nextCrop(vw, vh) : null;
+  const job = crop ? createImageBitmap(vid, Math.round(crop.x * vw), Math.round(crop.y * vh), Math.round(crop.w * vw), Math.round(crop.h * vh), { resizeWidth: 320, resizeHeight: 320, resizeQuality: 'low' })
+    : createImageBitmap(vid, { resizeWidth: 256, resizeHeight: Math.round(256 * vh / vw), resizeQuality: 'low' });
+  job
+    .then(bmp => worker.postMessage({ t: 'frame', bmp, ts: now(), crop }, [bmp]))
     .catch(() => { wBusy = false; });
 }
 async function initDetector() {
@@ -468,7 +487,7 @@ async function initDetector() {
   show('boot', false);
   return wReady || !!landmarker;
 }
-function onRaw(r) { if (scanning) scanStep(r); else if (screen === 'game') track(r); }
+function onRaw(r, crop) { if (scanning) scanStep(r); else if (screen === 'game') track(r, crop); }
 
 /* torso colour -> Lab */
 const sc = document.createElement('canvas'), sctx = sc.getContext('2d', { willReadFrequently: true });
@@ -524,27 +543,30 @@ function detect(t) {
 }
 // Reject things that are not a real person (bags, chairs, shadows): the head, both shoulders and
 // at least one hip must be clearly visible, with human proportions.
-function validPose(L) {
+function validPose(L, k = 1) {
   const v = i => (L[i] && (L[i].visibility ?? 1)) || 0;
   if (v(0) < .6 || v(11) < .6 || v(12) < .6 || Math.max(v(23), v(24)) < .5) return false;
-  const sw = Math.hypot(L[11].x - L[12].x, L[11].y - L[12].y);
-  if (sw < .03) return false;
-  const sm = { x: (L[11].x + L[12].x) / 2, y: (L[11].y + L[12].y) / 2 };
-  const hp = v(23) >= v(24) ? L[23] : L[24];
-  const torso = Math.hypot(hp.x - sm.x, hp.y - sm.y), neck = Math.hypot(L[0].x - sm.x, L[0].y - sm.y);
-  if (L[0].y > sm.y) return false;                     // head must be above the shoulders
-  if (torso < sw * .6 || torso > sw * 4) return false; // torso length vs shoulder width
-  if (neck < sw * .2 || neck > sw * 2.2) return false; // head distance vs shoulder width
+  const vw = vid.videoWidth || 1280, vh = vid.videoHeight || 720, q = i => ({ x: L[i].x * vw, y: L[i].y * vh }); // real proportions
+  const a = q(11), b = q(12), n = q(0), sw = dist(a, b), hp = v(23) >= v(24) ? q(23) : q(24), sm = mid(a, b);
+  if (sw < k * vw * .03) return false;             // too small for the picture that was searched
+  const torso = dist(hp, sm), neck = dist(n, sm);
+  if (n.y > sm.y) return false;                    // head must be above the shoulders
+  if (torso < sw * .45 || torso > sw * 4.5) return false; // torso length vs shoulder width
+  if (neck < sw * .2 || neck > sw * 2.2) return false;    // head distance vs shoulder width
   return true;
 }
 const CONFIRM = 3; // detections in a row before armor is drawn
-function track(raw) {
-  raw = raw.filter(r => validPose(r.L));
+let lastTrack = 0, every = 150;
+function track(raw, crop = false) {
+  raw = raw.filter(r => validPose(r.L, r.k));
+  const vw = vid.videoWidth || 1280, vh = vid.videoHeight || 720;
   const out = [];
   for (const r of raw) {
-    const c = mid(r.S[11], r.S[12]), unit = Math.max(30, dist(r.S[11], r.S[12]));
-    let best = null, bd = unit * 1.2;
-    for (const p of persons) { const d = dist(p.c, c); if (d < bd && !out.includes(p)) { bd = d; best = p; } }
+    const c = mid(r.S[11], r.S[12]), unit = Math.max(9, dist(r.S[11], r.S[12]));
+    const a = r.L[11], b = r.L[12], n = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 + Math.abs((r.L[23].y + r.L[24].y) / 2 - (a.y + b.y) / 2) * .6, sh: Math.max(Math.hypot((a.x - b.x) * vw, (a.y - b.y) * vh), Math.abs((r.L[23].y + r.L[24].y) - (a.y + b.y)) / 2 * vh * .6) };
+    // how far could this person (or my own phone) have moved since the last look? more time, more distance
+    const big = Math.max(W, H); let best = null, bs = 1;
+    for (const p of persons) { const reach = Math.max(unit * 1.2, big * Math.min(.25, .06 + (now() - p.seen) * .0003)), k = dist(p.c, c) / reach; if (k < bs && !out.includes(p)) { bs = k; best = p; } }
     const tn = now();
     if (best) {
       const dt = Math.max(16, tn - best.seen);
@@ -553,11 +575,15 @@ function track(raw) {
       best.vel = S.map((q, i) => { const o = best.vel ? best.vel[i] : { x: 0, y: 0 }; return { x: o.x * .4 + (q.x - best.S[i].x) / dt * .6, y: o.y * .4 + (q.y - best.S[i].y) / dt * .6 }; });
       best.S = S; best.c = c; best.unit = best.unit * .6 + unit * .4;
       if (r.lab) best.lab = best.lab ? best.lab.map((v, i) => v * .8 + r.lab[i] * .2) : r.lab;
-      best.seen = tn; best.hits = (best.hits || 1) + 1; out.push(best);
+      best.seen = tn; best.n = n; best.crop = crop; best.miss = 0; best.hits = (best.hits || 1) + 1; out.push(best);
     }
-    else out.push({ S: r.S, c, unit, lab: r.lab, seen: tn, flash: 0, id: null, vel: null, hits: 1 });
+    else out.push({ S: r.S, c, unit, lab: r.lab, seen: tn, flash: 0, id: null, vel: null, hits: 1, n, crop, miss: 0 });
   }
-  persons = out.concat(persons.filter(p => !out.includes(p) && now() - p.seen < 300));
+  // someone not found this time is dropped after 3 misses by the same kind of search, or after
+  // about three searches' worth of time (0.45 s on a fast phone, longer on a slow one)
+  const tr = now(); if (lastTrack && tr - lastTrack < 2000) every = every * .8 + (tr - lastTrack) * .2; lastTrack = tr;
+  const keep = Math.max(450, Math.min(1600, every * 3.2));
+  persons = out.concat(persons.filter(p => { if (out.includes(p)) return false; if (!!p.crop === crop) p.miss = (p.miss || 0) + 1; return (p.miss || 0) < 3 && tr - p.seen < keep; }));
   identify();
 }
 function identify() {
@@ -587,7 +613,7 @@ const LIMBS = [[11, 13], [13, 15], [12, 14], [14, 16], [23, 25], [25, 27], [24, 
 function head(p) {
   const S = PT(p), e1 = S[7], e2 = S[8], n = S[0];
   const c = (e1.v > .3 && e2.v > .3) ? mid(e1, e2) : n;
-  const r = Math.max(p.unit * .36, dist(e1, e2) * .75, 10);
+  const r = Math.max(p.unit * .36, dist(e1, e2) * .75, 5);
   return { x: c.x, y: c.y - r * .1, r, a: Math.atan2(S[8].y - S[7].y, S[8].x - S[7].x) };
 }
 function bodyBox(p) {
@@ -683,7 +709,9 @@ function aimTarget(px, py) {
   for (const p of persons) {
     if (!p.id || (p.hits || 0) < CONFIRM || !p.D) continue;
     const hd = head(p), bb = bodyBox(p);
-    let hitHead = Math.hypot(px - hd.x, py - hd.y) < hd.r * 1.05, hitBody = bb && px > bb.x0 && px < bb.x1 && py > bb.y0 && py < bb.y1;
+    // distant people are tiny on screen: never make the hit area smaller than a fingertip-sized box
+    if (bb) { const gx = Math.max(0, 26 - (bb.x1 - bb.x0) / 2), gy = Math.max(0, 34 - (bb.y1 - bb.y0) / 2); bb.x0 -= gx; bb.x1 += gx; bb.y0 -= gy; bb.y1 += gy; }
+    let hitHead = Math.hypot(px - hd.x, py - hd.y) < Math.max(8, hd.r * 1.05), hitBody = bb && px > bb.x0 && px < bb.x1 && py > bb.y0 && py < bb.y1;
     if ((hitHead || hitBody) && (!best || p.unit > best.p.unit)) best = { p, head: hitHead };
   }
   return best;

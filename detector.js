@@ -1,6 +1,7 @@
 // Person detection in its own thread, so the game can draw at the screen's full frame rate.
 // Classic worker (not a module): MediaPipe's loader needs importScripts, which module workers lack.
-let lm = null, oc = null, octx = null;
+let lm = null, far = null, // lm: whole picture, tracks people nearby. far: cut-outs at full camera resolution, for people 5-10 m away
+   oc = null, octx = null;
 
 function lab(r, g, b) {
   [r, g, b] = [r, g, b].map(v => { v /= 255; return v > .04045 ? ((v + .055) / 1.055) ** 2.4 : v / 12.92; });
@@ -33,7 +34,10 @@ self.onmessage = async e => {
       let gpu = true;
       try { lm = await PoseLandmarker.createFromOptions(fs, opts('GPU')); }
       catch { gpu = false; lm = await PoseLandmarker.createFromOptions(fs, opts('CPU')); }
-      postMessage({ t: 'ready', gpu });
+      try { far = await PoseLandmarker.createFromOptions(fs, { ...opts(gpu ? 'GPU' : 'CPU'), runningMode: 'IMAGE', numPoses: 2, minPoseDetectionConfidence: .5 }); } catch { far = null; }
+      // first run is slow (the graphics programs get built), so do it before the match and not during it
+      try { const c = new OffscreenCanvas(256, 144); c.getContext('2d').fillRect(0, 0, 256, 144); lm.detectForVideo(c, 1); if (far) { const q = new OffscreenCanvas(320, 320); q.getContext('2d').fillRect(0, 0, 320, 320); far.detect(q); } } catch {}
+      postMessage({ t: 'ready', gpu, far: !!far });
     } catch (err) { postMessage({ t: 'fail', e: String(err && err.message || err) }); }
     return;
   }
@@ -41,7 +45,7 @@ self.onmessage = async e => {
     const bmp = m.bmp;
     let poses = [], labs = [];
     try {
-      const r = lm.detectForVideo(bmp, m.ts);
+      const r = m.crop && far ? far.detect(bmp) : lm.detectForVideo(bmp, m.ts);
       poses = r.landmarks || [];
       if (poses.length) {
         const w = 128, h = Math.max(1, Math.round(128 * bmp.height / bmp.width));
@@ -53,6 +57,6 @@ self.onmessage = async e => {
       }
     } catch {}
     try { bmp.close(); } catch {}
-    postMessage({ t: 'res', ts: m.ts, poses: poses.map(L => L.map(p => [p.x, p.y, p.visibility ?? 1])), labs });
+    postMessage({ t: 'res', ts: m.ts, crop: m.crop || null, poses: poses.map(L => L.map(p => [p.x, p.y, p.visibility ?? 1])), labs });
   }
 };
