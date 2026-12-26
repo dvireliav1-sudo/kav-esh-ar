@@ -13,13 +13,15 @@
 <body>
 <video id="vid" playsinline muted autoplay></video>
 <canvas id="cv"></canvas>
+<canvas id="gl"></canvas>
 
 <!-- ===== lobby ===== -->
 <section id="lobby" class="screen">
   <div class="lw">
     <header class="hero">
       <h1>קו אש <span>AR</span></h1>
-      <p>מכוונים את הטלפון אל חבר אמיתי. המשחק מזהה אותו במצלמה, מלביש עליו שריון ומציג את החיים שלו מעל הראש. מי שמגיע ראשון ל־<b id="kw">10</b> הריגות מנצח.</p>
+      <p>הסלון הוא הזירה. החברים הם היריבים.</p>
+      <div id="stage"></div>
     </header>
 
     <div class="card" id="cJoin">
@@ -27,15 +29,14 @@
       <input id="nm" maxlength="14" autocomplete="nickname" placeholder="למשל: הצלף">
       <label>צבע השריון שלך</label>
       <div class="sw" id="sw"></div>
-      <div class="row">
-        <button class="btn pri" id="bHost">צור משחק</button>
-        <button class="btn" id="bSolo">אימון לבד</button>
-      </div>
+      <button class="mode pri" id="bHost"><b>קרב חברים</b><span>פותחים משחק, החברים סורקים QR ומצטרפים</span></button>
+      <button class="mode" id="bSwarm"><b>נחיל</b><span>רחפנים תוקפים מכל כיוון בחדר. משחקים לבד</span></button>
+      <button class="mode" id="bSolo"><b>אימון</b><span>כל אדם שהמצלמה רואה הוא מטרה</span></button>
       <div class="row joinrow">
-        <input id="jc" maxlength="6" placeholder="קוד משחק" inputmode="latin" autocapitalize="characters">
+        <button class="btn qrbtn" id="bQR">סרוק QR</button>
+        <input id="jc" maxlength="6" placeholder="קוד" aria-label="קוד משחק" autocapitalize="characters">
         <button class="btn" id="bJoin">הצטרף</button>
       </div>
-      <button class="btn qrbtn" id="bQR">סרוק QR כדי להצטרף</button>
       <p class="err" id="err"></p>
     </div>
 
@@ -100,21 +101,23 @@
   <div id="cross"><i></i><i></i><i></i><i></i><b></b></div>
   <div id="tgt"></div>
 
+  <div id="banner" class="hide"></div>
   <div class="ctlL">
-    <button class="fire small" id="fireL" aria-label="אש">אש</button>
-    <div class="col">
-      <button class="rb" id="bRel">טעינה</button>
-      <button class="rb" id="bW">נשק</button>
-    </div>
+    <button class="fire small" id="fireL" aria-label="אש"><svg viewBox="0 0 48 48"><use href="#iFire"/></svg></button>
+    <button class="ammo" id="bW" aria-label="החלף נשק"><small id="wn">רובה סער</small><div><b id="av">30</b><span id="ar">/ 90</span></div><div class="mag" id="mag"></div><em>החלף נשק</em></button>
   </div>
   <div class="ctlR">
-    <div class="ammo"><small id="wn">רובה סער</small><div><b id="av">30</b><span id="ar">/ 90</span></div><div class="mag" id="mag"></div></div>
-    <button class="fire" id="fireR" aria-label="אש">אש</button>
+    <div class="col">
+      <button class="rb" id="bAim" aria-label="כוונת"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.5"/><path d="M12 2v6M12 16v6M2 12h6M16 12h6"/></svg><span>כוונת</span></button>
+      <button class="rb" id="bRel" aria-label="טעינה"><svg viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.6-5.7M17.5 2.5v4.6h-4.6"/></svg><span>טעינה</span></button>
+    </div>
+    <button class="fire" id="fireR" aria-label="אש"><svg viewBox="0 0 48 48"><use href="#iFire"/></svg></button>
   </div>
+  <svg width="0" height="0" style="position:absolute"><symbol id="iFire" viewBox="0 0 48 48"><path d="M6 31V20l5-5h4v21h-4zM18 15h12c7 0 11 4 12.500 10.500C41 32 37 36 30 36H18z"/></symbol></svg>
   <div id="relBar" class="hide"><i></i><span>טוען…</span></div>
 
   <div id="dead" class="ov hide"><div><h2>הודחת</h2><p id="dBy"></p><b id="dT">5</b></div></div>
-  <div id="end" class="ov hide"><div class="card"><h2 id="eT"></h2><table><thead><tr><th>שחקן</th><th>הריגות</th><th>מוות</th><th>ניקוד</th></tr></thead><tbody id="eB"></tbody></table><button class="btn pri big" id="bAgain">חזרה ללובי</button></div></div>
+  <div id="end" class="ov hide"><div class="card"><h2 id="eT"></h2><div id="eS" class="hide"></div><table id="eTb"><thead><tr><th>שחקן</th><th>הריגות</th><th>מוות</th><th>ניקוד</th></tr></thead><tbody id="eB"></tbody></table><button class="btn pri big hide" id="bRetry">עוד סיבוב</button><button class="btn big" id="bAgain">חזרה ללובי</button></div></div>
   <div id="menu" class="ov hide"><div class="card"><h2>לוח ניקוד</h2><table><thead><tr><th>שחקן</th><th>הריגות</th><th>מוות</th><th>ניקוד</th></tr></thead><tbody id="mB"></tbody></table>
     <div class="row"><button class="btn" id="bSnd">צליל: פועל</button><button class="btn" id="bRescan">סריקת חולצה</button></div>
     <div class="row"><button class="btn" id="bFps">מונה FPS</button></div>
