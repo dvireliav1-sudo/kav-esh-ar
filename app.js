@@ -4,6 +4,8 @@ import { FilesetResolver, PoseLandmarker } from './vendor/vision_bundle.mjs';
 const $ = id => document.getElementById(id);
 const vid = $('vid'), cv = $('cv'), ctx = cv.getContext('2d');
 const Q = new URLSearchParams(location.search);
+const APP = window.KavEshApp || null; // set only inside the Android app (android/): share sheet and screen rotation
+const SITE = 'https://dvireliav1-sudo.github.io/kav-esh-ar/';
 
 const COLORS = ['#ff4a1c', '#ffb020', '#2ec4ff', '#ff3d9a', '#8f6bff', '#3ddc97'];
 const WEAP = [
@@ -45,8 +47,32 @@ function needName() { me.name = $('nm').value.trim().slice(0, 14); if (!me.name)
 const BROKERS = Q.get('mq') ? [Q.get('mq')] : ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt', 'wss://test.mosquitto.org:8081/mqtt'];
 let bIdx = Math.max(0, Math.min(BROKERS.length - 1, +Q.get('b') || 0));
 const ALPH = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const newCode = () => Array.from({ length: 5 }, () => ALPH[Math.floor(Math.random() * ALPH.length)]).join('');
-const topic = c => 'kavesh-ar/v1/' + c.toLowerCase();
+const newCode = () => Array.from({ length: 5 }, () => ALPH[crypto.getRandomValues(new Uint8Array(1))[0] % ALPH.length]).join('');
+// The relay is public, so everything is encrypted between the phones. Both the channel name and the
+// AES-256-GCM key are derived (slowly, on purpose) from the game code; the code itself is never sent.
+const te = new TextEncoder(), td = new TextDecoder(), keyMemo = {};
+const roomKey = c => keyMemo[c] ||= (async () => {
+  const base = await crypto.subtle.importKey('raw', te.encode(c.toUpperCase()), 'PBKDF2', false, ['deriveBits']);
+  const bits = new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: te.encode('kavesh-ar/v2'), iterations: 400000 }, base, 384));
+  return { topic: 'kavesh-ar/v2/' + Array.from(bits.subarray(0, 16), b => b.toString(16).padStart(2, '0')).join(''), key: await crypto.subtle.importKey('raw', bits.subarray(16), 'AES-GCM', false, ['encrypt', 'decrypt']) };
+})();
+let room = null, sealQ = Promise.resolve(), openQ = Promise.resolve(), seenIv = new Set();
+async function seal(r, sub, m) {
+  const iv = crypto.getRandomValues(new Uint8Array(12)), ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: te.encode(sub) }, r.key, te.encode(JSON.stringify(m))));
+  let s = ''; for (const b of iv) s += String.fromCharCode(b); for (const b of ct) s += String.fromCharCode(b); return btoa(s);
+}
+// null for anything not encrypted with this room's key, changed on the way, or sent twice
+async function unseal(r, sub, buf) {
+  try {
+    if (buf.length > 60000) return null;
+    const raw = Uint8Array.from(atob(buf.toString()), c => c.charCodeAt(0)), iv = raw.subarray(0, 12), id = String.fromCharCode(...iv);
+    if (seenIv.has(id)) return null;
+    const m = JSON.parse(td.decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv, additionalData: te.encode(sub) }, r.key, raw.subarray(12))));
+    seenIv.add(id); if (seenIv.size > 20000) seenIv = new Set([...seenIv].slice(-10000));
+    return m && typeof m === 'object' ? m : null;
+  } catch { return null; }
+}
+function receive(c, r, sub, fn) { c.on('message', (t, buf) => { openQ = openQ.then(() => unseal(r, sub, buf)).then(m => { if (m && mq === c) fn(m); }).catch(() => {}); }); }
 const rid = () => Math.random().toString(36).slice(2, 10);
 
 $('bHost').onclick = () => { if (!needName()) return; A(); primeCam(); startHost(); };
@@ -56,11 +82,12 @@ $('bSwarm').onclick = () => { if (!needName()) return; if (!gl3) return err('ה�
 $('bLeave').onclick = leave;
 $('bShare').onclick = async () => {
   const url = shareUrl();
+  if (APP) return APP.share(`בוא לשחק איתי קו אש! קוד: ${code}\n${url}`);
   try { if (navigator.share) { await navigator.share({ title: 'קו אש AR', text: `בוא לשחק איתי! קוד: ${code}`, url }); return; } } catch {}
   try { await navigator.clipboard.writeText(url); toast('הקישור הועתק'); } catch { toast('העתק את הקישור שמתחת לקוד'); }
 };
 const extra = () => (bIdx ? '&b=' + bIdx : '') + (Q.get('mq') ? '&mq=' + encodeURIComponent(Q.get('mq')) : '');
-const shareUrl = () => location.origin + location.pathname + '?r=' + code + extra();
+const shareUrl = () => (APP ? SITE : location.origin + location.pathname) + '?r=' + code + extra();
 $('bStart').onclick = () => { if (!G) return; A(); if (mode === 'host') { G.kw = +$('kills').value; G.mins = +$('mins').value; } startMatch(); };
 $('bScan').onclick = () => scanShirt();
 $('kills').onchange = $('mins').onchange = () => { if (G) { G.kw = +$('kills').value; G.mins = +$('mins').value; pushState(); } };
@@ -117,7 +144,7 @@ function handleQR(t) {
   try {
     const u = new URL(t.trim());
     c = u.searchParams.get('r');
-    if (c && u.origin === location.origin && u.pathname === location.pathname) { stopQR(); buzz(40); location.href = u.href; return true; }
+    if (c && (u.origin + u.pathname === location.origin + location.pathname || u.origin + u.pathname === SITE)) { stopQR(); buzz(40); location.href = location.pathname + u.search; return true; }
   } catch {}
   if (!c && /^[A-Z0-9]{4,6}$/i.test(t.trim())) c = t.trim();
   if (!c || !/^[A-Z0-9]{4,6}$/i.test(c)) { $('qrMsg').textContent = 'זה לא קוד של המשחק. סרוק את הקוד שבמסך של המארח.'; return false; }
@@ -153,8 +180,10 @@ function connectBroker(i, ms = 7000) {
     c.once('error', e => { clearTimeout(to); try { c.end(true); } catch {} rej(e); });
   });
 }
-function pub(sub, m) { if (mq && mq.connected) mq.publish(topic(code) + sub, JSON.stringify(m), { qos: 0 }); }
-function parse(buf) { try { const m = JSON.parse(buf.toString()); return m && typeof m === 'object' ? m : null; } catch { return null; } }
+function pub(sub, m) {
+  const c = mq, r = room; if (!c || !c.connected || !r) return;
+  sealQ = sealQ.then(() => seal(r, sub, m)).then(x => { if (c.connected) c.publish(r.topic + sub, x, { qos: 0 }); }).catch(() => {});
+}
 function wireStatus(c) {
   c.on('offline', () => { if (mode) toast('החיבור נפל, מתחבר מחדש…'); });
   c.on('reconnect', () => {});
@@ -164,14 +193,15 @@ function wireStatus(c) {
 async function startHost() {
   mode = 'host'; code = newCode(); me.id = 'host';
   err('יוצר חדר…'); $('bHost').disabled = true;
+  room = await roomKey(code);
   let c = null;
   for (let i = 0; i < BROKERS.length && !c; i++) { try { c = await connectBroker(i); bIdx = i; } catch {} }
   $('bHost').disabled = false;
   if (!c || mode !== 'host') { mode = null; return err('אין חיבור לשרת המשחק. בדוק את האינטרנט ונסה שוב, או שחק "אימון לבד".'); }
   mq = c; wireStatus(c);
-  c.subscribe(topic(code) + '/h', { qos: 0 });
-  c.on('message', (t, buf) => {
-    const m = parse(buf); if (!m || typeof m.f !== 'string' || m.f.length > 20 || m.f === 'host') return;
+  c.subscribe(room.topic + '/h', { qos: 0 });
+  receive(c, room, '/h', m => {
+    if (!G || typeof m.f !== 'string' || m.f.length > 20 || m.f === 'host') return;
     if (m.t === 'bye') { clients.delete(m.f); if (G) { delete G.players[m.f]; pushState(); } return; }
     clients.set(m.f, Date.now());
     if (m.t === 'ping') { if (!G.players[m.f]) pub('/s', { t: 'who', to: m.f }); return; }
@@ -183,14 +213,14 @@ async function startHost() {
 async function startClient(c) {
   mode = 'client'; code = c; me.id = rid(); V = null;
   err('מתחבר למשחק ' + c + '…'); $('bJoin').disabled = true;
+  room = await roomKey(c);
   const order = Q.get('b') || Q.get('mq') ? [bIdx] : BROKERS.map((_, i) => i);
   for (const i of order) {
     if (mode !== 'client') break;
     let cl; try { cl = await connectBroker(i); } catch { continue; }
     mq = cl; bIdx = i;
-    cl.subscribe(topic(code) + '/s', { qos: 0 });
-    cl.on('message', (t, buf) => {
-      const m = parse(buf); if (!m) return;
+    cl.subscribe(room.topic + '/s', { qos: 0 });
+    receive(cl, room, '/s', m => {
       lastHostMsg = Date.now();
       if (m.t === 'closed') { if (mode === 'client') { leave(); err('המארח סגר את המשחק'); } return; }
       if (m.t === 'who') { if (m.to === me.id) sendProfile(); return; }
@@ -203,7 +233,7 @@ async function startClient(c) {
     try { cl.end(true); } catch {} mq = null;
   }
   $('bJoin').disabled = false;
-  if (!V) { if (mode === 'client') { mode = null; err('לא נמצא משחק עם הקוד הזה. ודא שהמארח עדיין בחדר ושהקוד נכון.'); } return; }
+  if (!V) { if (mode === 'client') { mode = null; err('לא נמצא משחק עם הקוד הזה. ודא שהמארח עדיין בחדר, שהקוד נכון ושלכולם יש את הגרסה האחרונה.'); } return; }
   wireStatus(mq);
   clearInterval(beatT);
   beatT = setInterval(() => {
@@ -365,6 +395,7 @@ const CAM_HELP = {
   NoAPI: ['הדפדפן הזה לא מאפשר גישה למצלמה.', ['אם הקישור נפתח מתוך וואטסאפ או אינסטגרם: לוחצים על שלוש הנקודות ובוחרים "פתח ב־Chrome".', 'הכתובת חייבת להתחיל ב־https.']],
   Other: ['לא הצלחנו לפתוח את המצלמה.', ['לוחצים "הפעל מצלמה" כדי לנסות שוב.', 'אם זה לא עוזר: סוגרים את הלשונית ופותחים את הקישור מחדש ב־Chrome.']],
 };
+if (APP) CAM_HELP.NotAllowedError = ['לאפליקציה אין הרשאה למצלמה.', ['לוחצים "הפעל מצלמה" ומאשרים.', 'אם לא מופיעה שאלה: הגדרות הטלפון ← אפליקציות ← קו אש ← הרשאות ← מצלמה, ומאשרים.']];
 function camHelp(name) {
   const [msg, steps] = CAM_HELP[name] || CAM_HELP.Other;
   $('camMsg').textContent = msg; $('camSteps').innerHTML = steps.map(t => `<li>${esc(t)}</li>`).join('');
@@ -764,9 +795,9 @@ async function enterGame() {
   if (V && V.swarm && !FX.hasGyro()) setTimeout(() => { if (screen === 'game' && !FX.hasGyro()) toast('אין חיישן תנועה. גררו את המסך כדי להסתובב'); }, 3500);
   hud();
 }
-async function screen_orientation_lock() { if (screen && window.screen.orientation?.lock) await window.screen.orientation.lock('landscape'); }
+async function screen_orientation_lock() { if (APP) return APP.landscape(true); if (screen && window.screen.orientation?.lock) await window.screen.orientation.lock('landscape'); }
 let wake = null;
-function exitGame() { if (gl3) FX.clearSwarm(); aiming = false; setZoom(1); lastShow = 0; if (screen === 'game') screen = 'room'; show('hud', false); stopCam(); persons = []; try { wake?.release(); } catch {} try { document.fullscreenElement && document.exitFullscreen(); } catch {} }
+function exitGame() { if (APP) APP.landscape(false); if (gl3) FX.clearSwarm(); aiming = false; setZoom(1); lastShow = 0; if (screen === 'game') screen = 'room'; show('hud', false); stopCam(); persons = []; try { wake?.release(); } catch {} try { document.fullscreenElement && document.exitFullscreen(); } catch {} }
 let lastShow = 0;
 function showEnd() {
   if (V.swarm) {
@@ -969,8 +1000,8 @@ if (!window.isSecureContext) err('המשחק צריך כתובת https כדי ל
 if (typeof mqtt === 'undefined') err('ספריית החיבור לא נטענה. רענן את הדף.');
 
 /* ================= installable app ================= */
-if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
-const installed = () => matchMedia('(display-mode: standalone),(display-mode: fullscreen)').matches && !document.fullscreenElement || navigator.standalone === true;
+if (!APP && 'serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
+const installed = () => !!APP || matchMedia('(display-mode: standalone),(display-mode: fullscreen)').matches && !document.fullscreenElement || navigator.standalone === true;
 let instEv = null;
 show('bInst', !installed());
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); instEv = e; });
@@ -978,4 +1009,12 @@ addEventListener('appinstalled', () => { instEv = null; show('bInst', false); })
 $('bInst').onclick = async () => {
   if (instEv) { const e = instEv; instEv = null; e.prompt(); try { await e.userChoice; } catch {} return; }
   $('instT').textContent = /iPhone|iPad|iPod/.test(navigator.userAgent) ? 'ב־Safari: כפתור השיתוף, ואז "הוספה למסך הבית"' : 'בתפריט ⋮ של Chrome בוחרים "הוספה למסך הבית" או "התקנת האפליקציה"';
+};
+// Android back button: true = handled here, false = close the app
+window.kaBack = () => {
+  if (scanning) { endScan(); return true; }
+  if (qrOn) { stopQR(); return true; }
+  if (screen === 'game') { if (!$('end').classList.contains('hide')) $('bAgain').click(); else { show('menu', $('menu').classList.contains('hide')); hud(); } return true; }
+  if (screen === 'room') { leave(); return true; }
+  return false;
 };
