@@ -1,4 +1,5 @@
 import * as FX from './fx3d.js';
+import * as MUS from './music.js';
 import { FilesetResolver, PoseLandmarker } from './vendor/vision_bundle.mjs';
 
 const $ = id => document.getElementById(id);
@@ -752,7 +753,7 @@ function shoot() {
   const w = WEAP[wi], a = ammo[wi], t = now();
   if (!canFire() || t - lastShot < w.rate) return;
   if (a.m <= 0) { snd('click'); if (a.r > 0) reload(); return; }
-  lastShot = t; a.m--; snd('shot'); buzz(15); bloom = Math.min(1, bloom + .3); if (gl3) FX.fire(wi);
+  lastShot = t; a.m--; fight = Math.min(1, fight + (w.auto ? .05 : .12)); snd('shot'); buzz(15); bloom = Math.min(1, bloom + .3); if (gl3) FX.fire(wi);
   send({ t: 'shot' });
   const pellets = w.pellets || 1, hits = {};
   for (let i = 0; i < pellets; i++) {
@@ -777,7 +778,7 @@ function reload() {
 function switchW() { if (now() < reloadUntil) return; wi = (wi + 1) % WEAP.length; snd('click'); hud(); if (gl3) FX.setWeapon(wi); if (aiming) setAiming(false); }
 function addSparks(x, y) { for (let i = 0; i < 10; i++) sparks.push({ x, y, vx: (Math.random() - .5) * 9, vy: (Math.random() - .8) * 9, l: 1 }); }
 function hitConfirm(to, headshot) { hitMarks.push({ t: now(), head: headshot }); snd(headshot ? 'head' : 'hit'); }
-function hurtFx(by) { snd('hurt'); buzz(70); document.body.classList.remove('flash'); void document.body.offsetWidth; document.body.classList.add('flash'); }
+function hurtFx(by) { fight = Math.min(1, fight + .3); snd('hurt'); buzz(70); document.body.classList.remove('flash'); void document.body.offsetWidth; document.body.classList.add('flash'); }
 function onDied() { firing = false; if (V.swarm) return buzz([100, 50, 200]); show('dead'); snd('hurt'); buzz([100, 50, 200]); firing = false; }
 function onRespawn() { show('dead', false); ammo.forEach((a, i) => { a.m = WEAP[i].mag; a.r = WEAP[i].res; }); hud(); toast('חזרת למשחק'); }
 
@@ -958,6 +959,9 @@ $('bFps').onclick = () => { stat.show = !stat.show; ls('ka_fps', stat.show ? '1'
 $('bFps').textContent = 'מונה FPS: ' + (stat.show ? 'מוצג' : 'מוסתר');
 const lefty = on => { document.body.classList.toggle('lefty', on); $('bLefty').textContent = 'אש גם בשמאל: ' + (on ? 'כן' : 'לא'); };
 lefty(ls('ka_left') === '1'); $('bLefty').onclick = () => { const on = !document.body.classList.contains('lefty'); ls('ka_left', on ? '1' : '0'); lefty(on); };
+let musicOn = ls('ka_mus') !== '0'; MUS.enable(musicOn);
+const musicUI = () => { for (const id of ['bMus', 'bMusL']) { $(id).textContent = 'מוזיקה: ' + (musicOn ? 'פועלת' : 'כבויה'); } };
+musicUI(); for (const id of ['bMus', 'bMusL']) $(id).onclick = () => { musicOn = !musicOn; ls('ka_mus', musicOn ? '1' : '0'); musicUI(); MUS.enable(musicOn); if (musicOn) startMusic(); };
 $('bBack').onclick = () => show('menu', false);
 $('bQuit').onclick = () => { show('menu', false); leave(); };
 $('bRescan').onclick = () => { show('menu', false); scanShirt(); };
@@ -1018,3 +1022,17 @@ window.kaBack = () => {
   if (screen === 'room') { leave(); return true; }
   return false;
 };
+
+/* ================= music ================= */
+// Browsers allow sound only after a touch, so the music starts with the first one.
+function startMusic() { if (musicOn && !document.hidden && A()) MUS.start(ac); }
+for (const ev of ['pointerup', 'touchend', 'keydown']) addEventListener(ev, startMusic, { passive: true });
+if (APP) startMusic(); // the Android app may play right away
+document.addEventListener('visibilitychange', () => { if (!ac) return; if (document.hidden) ac.suspend().catch(() => {}); else ac.resume().catch(() => {}); });
+let fight = 0; // 0-1: how intense the last seconds were
+setInterval(() => {
+  fight *= .955; const m = myP(), playing = screen === 'game' && V && V.phase === 'play';
+  if (!playing) { fight = 0; MUS.set('lobby'); return; }
+  let h = fight; if (V.swarm) h += Math.min(.6, FX.alive() * .13); if (m && m.al && m.hp <= 35) h += .4;
+  MUS.set(m && !m.al ? 'down' : 'game', h < .12 ? 0 : h);
+}, 250);

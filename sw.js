@@ -1,7 +1,7 @@
 // Offline copy of the game. Game files: newest from the network, saved copy when offline.
 // Large libraries and the detection model: saved copy first. Raise BIG when one of them changes.
 const CORE = 'ka-core-1', BIG = 'ka-big-1';
-const FILES = ['./', 'style.css', 'app.js', 'fx3d.js', 'detector.js', 'manifest.webmanifest', 'icons/icon-192.png'];
+const FILES = ['./', 'style.css', 'app.js', 'fx3d.js', 'music.js', 'music/lobby.mp3', 'music/game.mp3', 'music/heat.mp3', 'detector.js', 'manifest.webmanifest', 'icons/icon-192.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CORE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(k => Promise.all(k.filter(n => n.startsWith('ka-') && n !== CORE && n !== BIG).map(n => caches.delete(n)))).then(() => self.clients.claim())); });
 self.addEventListener('fetch', e => {

@@ -4,10 +4,10 @@
 #   KEYSTORE=/path/key.p12  KEYPASS_FILE=/path/password.txt   (never commit these)
 set -euo pipefail
 cd "$(dirname "$0")"
-VERSION_CODE=1 VERSION_NAME=1.0
+VERSION_CODE=2 VERSION_NAME=1.1
 BT="$ANDROID_HOME/build-tools/35.0.0" JAR="$ANDROID_HOME/platforms/android-35/android.jar" OUT=build
 rm -rf "$OUT"; mkdir -p "$OUT"/{classes,assets/www}
-( cd .. && cp -r index.html style.css app.js fx3d.js detector.js manifest.webmanifest icons vendor models android/"$OUT"/assets/www/ )
+( cd .. && cp -r index.html style.css app.js fx3d.js music.js music detector.js manifest.webmanifest icons vendor models android/"$OUT"/assets/www/ )
 rm -f "$OUT"/assets/www/vendor/wasm/*nosimd*
 "$BT/aapt2" compile --dir res -o "$OUT/res.zip"
 "$BT/aapt2" link -I "$JAR" --manifest AndroidManifest.xml -A "$OUT/assets" --min-sdk-version 28 --target-sdk-version 35 \
