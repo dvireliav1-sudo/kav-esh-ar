@@ -3,11 +3,16 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
-<meta name="theme-color" content="#0d0f12">
+<meta name="theme-color" content="#f6ecd8">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>קו אש AR</title>
 <meta name="description" content="משחק יריות AR בין חברים דרך המצלמה של הטלפון">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<meta name="apple-mobile-web-app-title" content="קו אש">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -25,6 +30,7 @@
     </header>
 
     <div class="card" id="cJoin">
+      <button class="install hide" id="bInst"><img src="icons/icon-192.png" alt=""><span><b>התקנת האפליקציה</b><small id="instT">אייקון במסך הבית ומשחק במסך מלא</small></span></button>
       <label for="nm">הכינוי שלך</label>
       <input id="nm" maxlength="14" autocomplete="nickname" placeholder="למשל: הצלף">
       <label>צבע השריון שלך</label>
@@ -103,24 +109,22 @@
 
   <div id="banner" class="hide"></div>
   <div class="ctlL">
-    <button class="fire small" id="fireL" aria-label="אש"><svg viewBox="0 0 48 48"><use href="#iFire"/></svg></button>
-    <button class="ammo" id="bW" aria-label="החלף נשק"><small id="wn">רובה סער</small><div><b id="av">30</b><span id="ar">/ 90</span></div><div class="mag" id="mag"></div><em>החלף נשק</em></button>
+    <div class="ammo"><div class="mag" id="mag"></div><div class="num"><b id="av">30</b><span id="ar">/ 90</span></div></div>
+    <button class="rb" id="bW" aria-label="החלף נשק"><svg viewBox="0 0 24 24"><path d="M4 8h14M14 4l4 4-4 4M20 16H6M10 12l-4 4 4 4"/></svg><span id="wn">רובה סער</span></button>
+    <button class="fire small" id="fireL" aria-label="אש">אש</button>
   </div>
   <div class="ctlR">
-    <div class="col">
-      <button class="rb" id="bAim" aria-label="כוונת"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.5"/><path d="M12 2v6M12 16v6M2 12h6M16 12h6"/></svg><span>כוונת</span></button>
-      <button class="rb" id="bRel" aria-label="טעינה"><svg viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.6-5.7M17.5 2.5v4.6h-4.6"/></svg><span>טעינה</span></button>
-    </div>
-    <button class="fire" id="fireR" aria-label="אש"><svg viewBox="0 0 48 48"><use href="#iFire"/></svg></button>
+    <button class="rb" id="bAim" aria-label="כוונת"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.5"/><path d="M12 2v6M12 16v6M2 12h6M16 12h6"/></svg></button>
+    <button class="rb" id="bRel" aria-label="טעינה"><svg viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.6-5.7M17.5 2.5v4.6h-4.6"/></svg></button>
+    <button class="fire" id="fireR" aria-label="אש">אש</button>
   </div>
-  <svg width="0" height="0" style="position:absolute"><symbol id="iFire" viewBox="0 0 48 48"><path d="M6 31V20l5-5h4v21h-4zM18 15h12c7 0 11 4 12.500 10.500C41 32 37 36 30 36H18z"/></symbol></svg>
   <div id="relBar" class="hide"><i></i><span>טוען…</span></div>
 
   <div id="dead" class="ov hide"><div><h2>הודחת</h2><p id="dBy"></p><b id="dT">5</b></div></div>
   <div id="end" class="ov hide"><div class="card"><h2 id="eT"></h2><div id="eS" class="hide"></div><table id="eTb"><thead><tr><th>שחקן</th><th>הריגות</th><th>מוות</th><th>ניקוד</th></tr></thead><tbody id="eB"></tbody></table><button class="btn pri big hide" id="bRetry">עוד סיבוב</button><button class="btn big" id="bAgain">חזרה ללובי</button></div></div>
   <div id="menu" class="ov hide"><div class="card"><h2>לוח ניקוד</h2><table><thead><tr><th>שחקן</th><th>הריגות</th><th>מוות</th><th>ניקוד</th></tr></thead><tbody id="mB"></tbody></table>
     <div class="row"><button class="btn" id="bSnd">צליל: פועל</button><button class="btn" id="bRescan">סריקת חולצה</button></div>
-    <div class="row"><button class="btn" id="bFps">מונה FPS</button></div>
+    <div class="row"><button class="btn" id="bFps">מונה FPS</button><button class="btn" id="bLefty">אש גם בשמאל</button></div>
     <div class="row"><button class="btn pri" id="bBack">חזרה למשחק</button><button class="btn ghost" id="bQuit">יציאה</button></div></div></div>
 </section>
 

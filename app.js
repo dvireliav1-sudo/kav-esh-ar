@@ -31,7 +31,7 @@ let soundOn = ls('ka_snd') !== '0';
 
 /* ================= lobby ui ================= */
 $('nm').value = me.name;
-function drawSw() { $('sw').innerHTML = COLORS.map(c => `<button style="background:${c}" aria-label="צבע" aria-pressed="${c === me.color}" data-c="${c}"></button>`).join(''); }
+function drawSw() { document.body.style.setProperty('--pc', okC(me.color)); $('sw').innerHTML = COLORS.map(c => `<button style="background:${c}" aria-label="צבע" aria-pressed="${c === me.color}" data-c="${c}"></button>`).join(''); }
 drawSw();
 if (gl3) FX.setAccent(okC(me.color));
 $('sw').onclick = e => { const c = e.target.dataset.c; if (!c) return; me.color = c; if (gl3) FX.setAccent(c); ls('ka_c', c); drawSw(); sendProfile(); };
@@ -815,7 +815,7 @@ function addFeed(a, b, mine, hs) { const d = document.createElement('div'); d.te
 const last = {};
 function setOnce(k, v, fn) { if (last[k] !== v) { last[k] = v; fn(v); } }
 // frame-rate counters: screen draws, camera frames, detections per second
-const stat = { f: 0, det: 0, cam: 0, show: ls('ka_fps') !== '0' };
+const stat = { f: 0, det: 0, cam: 0, show: ls('ka_fps') === '1' };
 if (vid.requestVideoFrameCallback) { const vf = () => { stat.cam++; vid.requestVideoFrameCallback(vf); }; vid.requestVideoFrameCallback(vf); }
 setInterval(() => {
   const el = $('fps');
@@ -925,6 +925,8 @@ $('bCam').onclick = () => { A(); cam(scanning ? 'user' : 'environment'); };
 $('bCamQuit').onclick = () => { show('camHelp', false); leave(); };
 $('bFps').onclick = () => { stat.show = !stat.show; ls('ka_fps', stat.show ? '1' : '0'); $('bFps').textContent = 'מונה FPS: ' + (stat.show ? 'מוצג' : 'מוסתר'); };
 $('bFps').textContent = 'מונה FPS: ' + (stat.show ? 'מוצג' : 'מוסתר');
+const lefty = on => { document.body.classList.toggle('lefty', on); $('bLefty').textContent = 'אש גם בשמאל: ' + (on ? 'כן' : 'לא'); };
+lefty(ls('ka_left') === '1'); $('bLefty').onclick = () => { const on = !document.body.classList.contains('lefty'); ls('ka_left', on ? '1' : '0'); lefty(on); };
 $('bBack').onclick = () => show('menu', false);
 $('bQuit').onclick = () => { show('menu', false); leave(); };
 $('bRescan').onclick = () => { show('menu', false); scanShirt(); };
@@ -965,3 +967,15 @@ const buzz = p => { try { navigator.vibrate?.(p); } catch {} };
 
 if (!window.isSecureContext) err('המשחק צריך כתובת https כדי לפתוח את המצלמה.');
 if (typeof mqtt === 'undefined') err('ספריית החיבור לא נטענה. רענן את הדף.');
+
+/* ================= installable app ================= */
+if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
+const installed = () => matchMedia('(display-mode: standalone),(display-mode: fullscreen)').matches && !document.fullscreenElement || navigator.standalone === true;
+let instEv = null;
+show('bInst', !installed());
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); instEv = e; });
+addEventListener('appinstalled', () => { instEv = null; show('bInst', false); });
+$('bInst').onclick = async () => {
+  if (instEv) { const e = instEv; instEv = null; e.prompt(); try { await e.userChoice; } catch {} return; }
+  $('instT').textContent = /iPhone|iPad|iPod/.test(navigator.userAgent) ? 'ב־Safari: כפתור השיתוף, ואז "הוספה למסך הבית"' : 'בתפריט ⋮ של Chrome בוחרים "הוספה למסך הבית" או "התקנת האפליקציה"';
+};

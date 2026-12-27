@@ -9,14 +9,25 @@ const gunCam = new THREE.PerspectiveCamera(46, 1, .01, 60), cam = new THREE.Pers
 let accent = new THREE.Color('#ff4a1c');
 
 /* ---------- materials ---------- */
-const std = (color, roughness, metalness) => new THREE.MeshStandardMaterial({ color, roughness, metalness });
+// painted look: light falls in steps, brush strokes in the colour, ink line around every part
+const steps = new THREE.DataTexture(new Uint8Array([88, 150, 214, 255]), 4, 1, THREE.RedFormat); steps.minFilter = steps.magFilter = THREE.NearestFilter; steps.needsUpdate = true;
+const brush = (() => {
+  const c = document.createElement('canvas'); c.width = c.height = 256; const x = c.getContext('2d'); x.fillStyle = '#e9e9e9'; x.fillRect(0, 0, 256, 256); x.lineCap = 'round';
+  let r = 7; const rnd = () => (r = (r * 16807) % 2147483647) / 2147483647; // fixed seed: the same paint job every time
+  for (let i = 0; i < 70; i++) { const px = rnd() * 256, py = rnd() * 256, L = 30 + rnd() * 90, v = rnd() > .5 ? 255 : 188; x.strokeStyle = `rgba(${v},${v},${v},.34)`; x.lineWidth = 4 + rnd() * 15; for (const ox of [-256, 0, 256]) for (const oy of [-256, 0, 256]) { x.beginPath(); x.moveTo(px + ox, py + oy); x.lineTo(px + ox + L, py + oy - L * .35); x.stroke(); } }
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(4, 4); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t;
+})();
+const std = color => new THREE.MeshToonMaterial({ color, gradientMap: steps, map: brush });
 const M = {
-  shell: std(0xe6e0d2, .36, .08), graph: std(0x565d68, .45, .3), dark: std(0x2c3037, .6, .15), paint: std(0xff4a1c, .35, .1), steel: std(0x8b929c, .25, .95),
-  glove: std(0x4b515c, .85, 0), sleeve: std(0x4a4f45, .95, 0),
+  shell: std(0xff4a1c), graph: std(0x3d3f5c), dark: std(0x25243a), steel: std(0xa9adc4), paint: std(0xfff0d2),
+  glove: std(0x6a5a8c), sleeve: std(0x39355a),
   glow: new THREE.MeshBasicMaterial({ color: accent }),
   lens: new THREE.MeshBasicMaterial({ color: accent, transparent: true, opacity: .16, side: THREE.DoubleSide, depthWrite: false }),
-  foe: new THREE.MeshBasicMaterial({ color: 0xff2d3f }), foeShell: std(0x3a3548, .32, .7), foePlate: std(0xc9c2d6, .35, .2),
+  foe: new THREE.MeshBasicMaterial({ color: 0xff2d3f }), foeShell: std(0x4a4270), foePlate: std(0xe4dcf5),
 };
+const ink = w => { const m = new THREE.MeshBasicMaterial({ color: 0x17141f, side: THREE.BackSide }); m.onBeforeCompile = q => { q.vertexShader = q.vertexShader.replace('#include <begin_vertex>', `vec3 transformed = position + normalize(normal) * ${w.toFixed(4)};`); }; m.customProgramCacheKey = () => 'ink' + w; return m; };
+const INK = ink(.0022), INKF = ink(.022);
+function outline(root, mat) { const list = []; root.traverse(o => { if (o.isMesh && o.material.isMeshToonMaterial) list.push(o); }); for (const o of list) { const l = new THREE.Mesh(o.geometry, mat); l.userData.ink = true; o.add(l); } return root; }
 function radial(stops) {
   const c = document.createElement('canvas'); c.width = c.height = 128; const x = c.getContext('2d'), g = x.createRadialGradient(64, 64, 0, 64, 64, 64);
   stops.forEach(([o, col]) => g.addColorStop(o, col)); x.fillStyle = g; x.fillRect(0, 0, 128, 128); return new THREE.CanvasTexture(c);
@@ -55,15 +66,16 @@ function arm(from, to) {
   const s = new THREE.Mesh(new THREE.CylinderGeometry(.033, .06, L, 18), M.sleeve); s.position.y = L / 2;
   const cuff = new THREE.Mesh(new THREE.CylinderGeometry(.036, .038, .05, 18), M.graph); cuff.position.y = L - .03;
   const ring = new THREE.Mesh(new THREE.TorusGeometry(.0375, .003, 8, 24), M.glow); ring.rotation.x = Math.PI / 2; ring.position.y = L - .058;
-  const guard = new THREE.Mesh(new THREE.CylinderGeometry(.045, .062, L * .5, 18, 1, true, 0, Math.PI), M.shell); guard.material.side = THREE.DoubleSide; guard.position.y = L * .5; guard.rotation.y = -.6;
+  const guard = new THREE.Mesh(new THREE.CylinderGeometry(.045, .062, L * .5, 18, 1, true, 0, Math.PI), M.shell); guard.position.y = L * .5; guard.rotation.y = -.6;
   g.add(s, cuff, ring, guard); g.position.copy(from); g.quaternion.setFromUnitVectors(new V3(0, 1, 0), d.normalize()); return g;
 }
 function sight(x, y, s = 1) {
   const g = new THREE.Group();
-  g.add(box(.075 * s, .012, .04, 0, 0, 0, M.graph), box(.05 * s, .008, .05 * s, .0, .062 * s, 0, M.dark));
-  both(g, k => box(.05 * s, .06 * s, .006, 0, .032 * s, k * .025 * s, M.dark));
-  const l = new THREE.Mesh(new THREE.PlaneGeometry(.046 * s, .052 * s), M.lens); l.rotation.y = Math.PI / 2; l.position.set(.02 * s, .033 * s, 0); g.add(l);
-  const d = new THREE.Mesh(new THREE.RingGeometry(.005 * s, .0068 * s, 24), new THREE.MeshBasicMaterial({ color: 0xffffff, side: 2 })); d.rotation.y = Math.PI / 2; d.position.set(.018 * s, .033 * s, 0); g.add(d);
+  const turn = m => { m.rotation.y = Math.PI / 2; return m; }, cy = .044 * s;
+  g.add(box(.075 * s, .012, .036, 0, 0, 0, M.graph), box(.02 * s, .016, .016, 0, .01, 0, M.dark));
+  const hoop = turn(new THREE.Mesh(new THREE.TorusGeometry(.031 * s, .0052 * s, 10, 32), M.shell)); hoop.position.y = cy; hoop.scale.z = 2.2; g.add(hoop);
+  const l = turn(new THREE.Mesh(new THREE.CircleGeometry(.029 * s, 28), M.lens)); l.position.y = cy; g.add(l);
+  const d = turn(new THREE.Mesh(new THREE.CircleGeometry(.0036 * s, 14), new THREE.MeshBasicMaterial({ color: 0xffffff, side: 2 }))); d.position.set(-.002, cy, 0); g.add(d);
   g.position.set(x, y, 0); return g;
 }
 
@@ -121,15 +133,15 @@ function buildWeapons() {
     const hands = new THREE.Group(), left = new THREE.Group();
     const rh = hand(1); rh.position.copy(w.rh); rh.rotation.z = -.22; hands.add(rh, arm(new V3(-.5, -.42, .2), w.rh.clone().add(new V3(-.055, -.02, .02))));
     if (w.lh) {
-      const lh = hand(-1); lh.rotation.set(0, 0, 0); const wrap = new THREE.Group(); wrap.add(lh); wrap.rotation.set(-Math.PI / 2 + .25, 0, -Math.PI / 2, 'ZXY'); wrap.position.copy(w.lh).add(new V3(0, -.012, 0)); left.add(wrap);
-      left.add(arm(new V3(-.28, -.44, -.36), w.lh.clone().add(new V3(-.03, -.05, -.02))));
+      const lh = hand(-1); lh.rotation.set(0, 0, 0); const wrap = new THREE.Group(); wrap.add(lh); wrap.rotation.set(-Math.PI / 2 + .25, 0, -Math.PI / 2, 'ZXY'); wrap.position.copy(w.lh).add(new V3(-.03, .002, -.022)); wrap.scale.setScalar(1.4); left.add(wrap);
+      left.add(arm(new V3(-.28, -.44, -.36), w.lh.clone().add(new V3(-.05, -.06, -.05))));
     } else { const lh = hand(-1); lh.position.copy(w.rh).add(new V3(.012, -.012, -.012)); lh.rotation.z = -.22; lh.scale.setScalar(1.08); left.add(lh, arm(new V3(-.42, -.46, -.34), w.rh.clone().add(new V3(-.045, -.05, -.035)))); }
-    hands.add(left); root.add(hands); root.rotation.y = Math.PI / 2; root.visible = i === 0; rig.add(root);
+    hands.add(left); root.add(hands); outline(root, INK); root.rotation.y = Math.PI / 2; root.visible = i === 0; rig.add(root);
     return { ...w, root, hands, left };
   });
   gun.add(rig, stage);
 }
-export function setAccent(c) { accent.set(c); M.glow.color.set(c); M.paint.color.set(c); M.lens.color.set(c); }
+export function setAccent(c) { accent.set(c); M.shell.color.set(c); M.glow.color.set(c).lerp(new THREE.Color(0xffffff), .72); M.lens.color.set(c); }
 export function setWeapon(i, instant) { if (instant) { cur = i; st.sw = 0; st.next = null; weapons.forEach((w, k) => w.root.visible = k === i); } else { st.next = i; st.sw = 1; } }
 export function fire(i) { st.kv += [2.6, 3.8, 6.5][i]; st.flash = 1; st.beam = i === 2 ? 0 : 1; flash.material.rotation = Math.random() * 6; st.roll = rand(-1, 1) * [.02, .03, .05][i]; }
 export function reload(ms) { st.rel = ms / 1000; st.relT = 0; }
@@ -145,7 +157,7 @@ function stepRig(dt, t) {
   st.lq = cam.quaternion.clone(); st.sx *= Math.exp(-9 * dt); st.sy *= Math.exp(-9 * dt);
   const asp = W / H, narrow = clamp((1.5 - asp) / 1, 0, 1), swap = Math.sin(st.sw * Math.PI), a = st.aim;
   const br = Math.sin(t * 1.5) * .003, small = cur === 1;
-  let x = THREE.MathUtils.lerp(small ? .15 : .185, .055, narrow), y = small ? -.135 : -.165, z = small ? -.52 : -.5;
+  let x = THREE.MathUtils.lerp(small ? .12 : .135, .05, narrow), y = small ? -.125 : -.158, z = small ? -.43 : -.47;
   x = THREE.MathUtils.lerp(x, x * .42, a); y = THREE.MathUtils.lerp(y, y * .93, a);
   let rl = 0;
   if (st.rel > 0) { st.relT += dt; const k = clamp(st.relT / st.rel, 0, 1); rl = Math.sin(Math.min(1, k * 1.0) * Math.PI) ** .6;
@@ -153,7 +165,7 @@ function stepRig(dt, t) {
     if (w.pump) { w.mag.position.x = -.07 * Math.max(0, Math.sin(k * Math.PI * 6)); w.left.position.x = w.mag.position.x; } else { w.mag.position.y = -.28 * m; w.mag.visible = !(k > .28 && k < .5); w.left.position.set(-.14 * m, -.2 * m, 0); }
     if (k >= 1) { st.rel = 0; w.mag.position.set(0, 0, 0); w.mag.visible = true; w.left.position.set(0, 0, 0); } }
   rig.position.set(x - st.sx * .5 + Math.sin(t * .75) * .002, y + br + st.sy * .5 - swap * .3 - rl * .03, z + st.kick * .055);
-  rig.rotation.set(.035 + st.kick * .085 - swap * .7 + rl * .22, THREE.MathUtils.lerp(.12, .02, a) - st.sx * 1.4, st.roll + rl * .38 + st.sx * .8);
+  rig.rotation.set(.035 + st.kick * .085 - swap * .7 + rl * .22, THREE.MathUtils.lerp(.17, .02, a) - st.sx * 1.4, st.roll + rl * .38 + st.sx * .8);
   // muzzle flash and beam
   rig.updateMatrixWorld(true); const mz = w.root.localToWorld(w.muzzle.clone());
   st.flash = Math.max(0, st.flash - dt * 15); st.beam = Math.max(0, st.beam - dt * 11);
@@ -189,7 +201,7 @@ let foes = [], orbs = [], bits = []; const bitGeo = new THREE.TetrahedronGeometr
 function foeModel(type) {
   const g = new THREE.Group(), body = new THREE.Group(), spin = new THREE.Group(); g.add(body); body.add(spin);
   const eye = M.foe.clone(), big = type === 'heavy' || type === 'queen';
-  body.add(new THREE.Mesh(new THREE.IcosahedronGeometry(.52, 1), Object.assign(M.foeShell.clone(), { flatShading: true })));
+  body.add(new THREE.Mesh(new THREE.IcosahedronGeometry(.52, 1), M.foeShell));
   const iris = new THREE.Mesh(new THREE.SphereGeometry(.24, 20, 14), eye); iris.position.z = .37; body.add(iris);
   const pupil = new THREE.Mesh(new THREE.SphereGeometry(.1, 14, 10), new THREE.MeshBasicMaterial({ color: 0xffffff })); pupil.position.z = .56; body.add(pupil);
   const rim = new THREE.Mesh(new THREE.TorusGeometry(.29, .055, 8, 28), M.foePlate); rim.position.z = .4; body.add(rim);
@@ -202,7 +214,7 @@ function foeModel(type) {
   }
   if (big) { const ring = new THREE.Mesh(new THREE.TorusGeometry(1.2, .035, 8, 60), eye); ring.rotation.x = 1.2; g.add(ring); g.userData.ring = ring; }
   const gl = sprite(softTex, 0xff2d3f, 1.5); gl.position.z = .5; body.add(gl);
-  g.userData = { ...g.userData, body, spin, eye, gl }; return g;
+  g.userData = { ...g.userData, body, spin, eye, gl }; outline(g, INKF); return g;
 }
 export function clearSwarm() { [...foes, ...orbs, ...bits].forEach(o => world.remove(o.m)); foes = []; orbs = []; bits = []; }
 export function spawn(type, spread = 1) {
@@ -255,12 +267,8 @@ export function hud3d() { // labels and off-screen arrows for the 2D layer
 /* ---------- lights, setup, drawing ---------- */
 export function init(canvas) {
   R = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'high-performance' });
-  R.autoClear = false; R.toneMapping = THREE.ACESFilmicToneMapping; R.toneMappingExposure = 1.05;
-  const env = new THREE.Scene(); env.add(new THREE.Mesh(new THREE.BoxGeometry(20, 12, 20), new THREE.MeshBasicMaterial({ color: 0x3a3d44, side: THREE.BackSide })));
-  const lamp = (w, h, x, y, z, i, c = 0xffffff) => { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, .2), new THREE.MeshBasicMaterial({ color: new THREE.Color(c).multiplyScalar(i) })); m.position.set(x, y, z); m.lookAt(0, 0, 0); env.add(m); };
-  lamp(8, 3, 0, 5.8, -2, 9); lamp(2, 6, -9, 2, 0, 6, 0xdfeaff); lamp(2, 5, 9, 1, -3, 5, 0xffe2c4); lamp(6, 1, 0, -2, 9, 2);
-  const pm = new THREE.PMREMGenerator(R), tex = pm.fromScene(env, .03).texture; pm.dispose();
-  for (const s of [gun, world]) { s.environment = tex; s.environmentIntensity = .85; const d = new THREE.DirectionalLight(0xfff4e6, 1.9); d.position.set(-1.5, 3, 1.5); s.add(d); }
+  R.autoClear = false; R.toneMapping = THREE.NoToneMapping;
+  for (const q of [gun, world]) { q.add(new THREE.HemisphereLight(0xffffff, 0x8a7fc0, 1.15)); const d = new THREE.DirectionalLight(0xfffaf0, 2.5); d.position.set(-1.6, 2.6, 1.8); q.add(d); }
   buildWeapons(); gun.add(flash, halo, beam, muzzleLight);
   canvas.addEventListener('webglcontextlost', e => e.preventDefault());
 }
