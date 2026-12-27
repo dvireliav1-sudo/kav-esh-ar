@@ -8,6 +8,8 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
+import android.view.ViewGroup;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -39,6 +41,7 @@ public class MainActivity extends Activity {
   static final int ASK_CAMERA = 1;
   WebView web;
   PermissionRequest waiting;
+  static long lastCrash = -60000;
 
   @Override protected void onCreate(Bundle state) {
     super.onCreate(state);
@@ -111,7 +114,13 @@ public class MainActivity extends Activity {
       return "application/octet-stream";
     }
     @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest q) { return !ours(q.getUrl()); }
-    @Override public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail d) { recreate(); return true; }
+    @Override public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail d) {
+      // the page's process was killed (usually low memory): start it again, but never in an endless loop
+      long t = SystemClock.elapsedRealtime();
+      if (t - lastCrash < 20000) finish(); else recreate();
+      lastCrash = t;
+      return true;
+    }
   }
 
   class Camera extends WebChromeClient {
@@ -163,5 +172,9 @@ public class MainActivity extends Activity {
   }
   @Override protected void onPause() { super.onPause(); web.onPause(); }
   @Override protected void onResume() { super.onResume(); web.onResume(); }
-  @Override protected void onDestroy() { web.destroy(); super.onDestroy(); }
+  @Override protected void onDestroy() {
+    if (web.getParent() instanceof ViewGroup) ((ViewGroup) web.getParent()).removeView(web);
+    web.destroy();
+    super.onDestroy();
+  }
 }
