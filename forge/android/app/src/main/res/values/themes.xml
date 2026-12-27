@@ -1,0 +1,11 @@
+<resources>
+    <style name="Forge" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/bg</item>
+        <item name="android:colorAccent">@color/fire</item>
+        <item name="android:statusBarColor">@color/bg</item>
+        <item name="android:navigationBarColor">@color/bg</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+    <color name="bg">#08080A</color>
+    <color name="fire">#FF5A1F</color>
+</resources>

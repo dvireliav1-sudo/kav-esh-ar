@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android's own backup (Google account) may keep the app's data, so a new phone gets the workouts back. -->
+<data-extraction-rules>
+    <cloud-backup><include domain="root" path="app_webview/" /></cloud-backup>
+    <device-transfer><include domain="root" path="app_webview/" /></device-transfer>
+</data-extraction-rules>
